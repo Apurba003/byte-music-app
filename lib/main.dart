@@ -128,6 +128,7 @@ Future<void> main() async {
     ByteAudioHandler.webPlayUrl = (id, q) => WebProxy.playUrl(id, low: q == AudioQuality.low);
     final webFallback = WebStreamFallback();
     ByteAudioHandler.webFallbackUrl = webFallback.urlFor;
+    Downloads.webUrlFor = webFallback.urlFor; // web Download all
   }
   final yt = InnerTube(net, gl: settings.contentRegion, hl: settings.language);
   final resolver = StreamResolver(yt);
