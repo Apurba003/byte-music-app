@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/models.dart';
+import '../../data/downloads.dart' show DlState;
 import '../../data/stats.dart';
 import '../../services.dart';
 import '../import_sheet.dart';
@@ -373,12 +374,33 @@ class LikedScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = Services.i;
     return ListenableBuilder(
-      listenable: s.library,
+      listenable: Listenable.merge([s.library, s.downloads]),
       builder: (context, _) {
         final items = s.library.likes;
+        final p = BytePalette.of(context);
+        // Download-all state: already-downloaded songs are skipped by enqueue.
+        final downloadable = items.where((it) => it.isPlayable && !it.isLocal).toList();
+        final downloaded = downloadable.where((it) => s.library.isDownloaded(it.id)).length;
+        final tasks = [for (final it in downloadable) s.downloads.task(it.id)].nonNulls.toList();
+        final active = tasks.where((t) => t.state == DlState.queued || t.state == DlState.running).length;
+        final failed = tasks.where((t) => t.state == DlState.failed && !s.library.isDownloaded(t.item.id)).length;
+        final remaining = downloadable.length - downloaded;
+        void downloadAll() {
+          if (remaining <= 0) {
+            toast(context, 'All liked songs are already downloaded');
+            return;
+          }
+          s.downloads.enqueue(items);
+          toast(context, active > 0 ? 'Downloading liked songs…' : 'Downloading ${songCount(remaining)}');
+        }
+
         return SubPage(
           title: 'Liked Songs',
           largeTitle: false,
+          actions: [
+            if (items.isNotEmpty && s.downloads.supported)
+              BarIcon(Icons.download_rounded, tooltip: 'Download all', onTap: downloadAll),
+          ],
           slivers: [
             SliverToBoxAdapter(
               child: TileHeader(
@@ -390,9 +412,42 @@ class LikedScreen extends StatelessWidget {
                     : [
                         PillButton(icon: Icons.play_arrow_rounded, label: 'Play', filled: true, onTap: () => s.player.playItems(items)),
                         PillButton(icon: Icons.shuffle_rounded, label: 'Shuffle', onTap: () => s.player.playItems(items, shuffle: true)),
+                        if (s.downloads.supported)
+                          PillButton(
+                            key: const ValueKey('liked-download-all'),
+                            icon: Icons.download_rounded,
+                            label: 'Download',
+                            onTap: downloadAll,
+                          ),
                       ],
               ),
             ),
+            if (s.downloads.supported && downloadable.isNotEmpty && (active > 0 || failed > 0 || downloaded > 0))
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        active > 0
+                            ? 'Downloading… $downloaded of ${downloadable.length} downloaded'
+                            : failed > 0
+                            ? '$downloaded of ${downloadable.length} downloaded · $failed failed — tap Download to retry'
+                            : 'All ${downloadable.length} liked songs downloaded',
+                        style: BT.sub.copyWith(color: p.secondary),
+                      ),
+                      const SizedBox(height: 6),
+                      LinearProgressIndicator(
+                        minHeight: 3,
+                        value: downloadable.isEmpty ? null : downloaded / downloadable.length,
+                        color: p.accent,
+                        backgroundColor: p.separator,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             if (items.isEmpty) const SliverToBoxAdapter(child: EmptyNote('Tap ♡ on any song to keep it here.')) else ..._songSlivers(items),
           ],
         );

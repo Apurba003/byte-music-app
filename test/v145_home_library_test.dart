@@ -367,12 +367,11 @@ void main() {
       final f = find.text(other);
       if (f.evaluate().isNotEmpty) expect(tester.getTopLeft(f.first).dy, greaterThan(pls), reason: other);
     }
-    // tap Liked songs: plays them and opens the list
+    // tap Liked songs: opens the list only — viewing must not start playback
     await tester.tap(find.byKey(const ValueKey('home-liked')));
     await tester.pump(const Duration(milliseconds: 600));
-    expect(sv.player.current.value?.id, isNotNull);
-    expect(['l1', 'l2', 'l3'], contains(sv.player.current.value!.id));
-    // tap a playlist: plays it, opens it, and it is remembered as played
+    expect(sv.player.current.value, isNull);
+    // tap a playlist: opens it only, no playback
     // (last in this file: these taps write from inside the test clock)
     Navigator.of(tester.element(find.byType(HomeScreen))).popUntil((r) => r.isFirst);
     for (var i = 0; i < 4; i++) {
@@ -385,9 +384,8 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 150));
     }
-    expect(sv.player.current.value?.id, 'r1');
+    expect(sv.player.current.value, isNull);
     expect(find.byType(PlaylistScreen, skipOffstage: false), findsWidgets);
-    expect(sv.library.playlistPlayed.containsKey(road.id), isTrue);
     await done(tester);
   });
 }

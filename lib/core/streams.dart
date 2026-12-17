@@ -169,23 +169,27 @@ class StreamResolver {
     }
   }
 
-  /// true = plays to the end, false = cut off after the first part, null = couldn't tell (network).
+  /// true = plays to the end, false = cut off partway, null = couldn't tell.
+  /// Probes just past 1 MB (where token-less streams get cut), the middle
+  /// and the tail — a tail-only probe passed streams that died mid-song.
   Future<bool?> _servesWholeFile(AudioStream s) async {
     final len = s.contentLength;
     if (len == null || len < 1500000) return true;
-    try {
-      final start = len - 2048;
-      final r = await yt.net.get(
-        Uri.parse('${s.url}&range=$start-${len - 1}'),
-        headers: s.userAgent == null ? const {} : {'User-Agent': s.userAgent!},
-        timeout: const Duration(seconds: 12),
-      );
-      if (r.status == 200 || r.status == 206) return true;
-      if (r.status == 403 || r.status == 404 || r.status == 410) return false;
-      return null;
-    } catch (_) {
-      return null;
+    final spots = <int>{1 << 20, len ~/ 2, len - 2048}.where((o) => o > 0 && o < len - 1024).toList()..sort();
+    for (final start in spots) {
+      try {
+        final r = await yt.net.get(
+          Uri.parse('${s.url}&range=$start-${start + 2047}'),
+          headers: s.userAgent == null ? const {} : {'User-Agent': s.userAgent!},
+          timeout: const Duration(seconds: 12),
+        );
+        if (r.status == 403 || r.status == 404 || r.status == 410) return false;
+        if (r.status != 200 && r.status != 206) return null;
+      } catch (_) {
+        return null;
+      }
     }
+    return true;
   }
 
   void forget(String videoId) => _cache.remove(videoId);

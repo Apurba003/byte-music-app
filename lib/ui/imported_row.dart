@@ -99,10 +99,7 @@ class ImportedRow extends StatelessWidget {
                     art: PlaylistMosaic(p),
                     title: p.name,
                     sub: g.key == 'Imported lists' ? '${importSourceLabel(p.source)} · ${songCount(p.items.length)}' : songCount(p.items.length),
-                    onTap: () {
-                      if (p.items.isNotEmpty) Services.i.player.playItems(p.items, from: p.name);
-                      pushPage(context, PlaylistScreen(id: p.id));
-                    },
+                    onTap: () => pushPage(context, PlaylistScreen(id: p.id)),
                   ),
               ],
             ),

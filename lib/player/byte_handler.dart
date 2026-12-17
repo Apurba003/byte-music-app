@@ -182,6 +182,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           // (just_audio puts the player's agent over the source's headers).
           final p = AudioPlayer(
             useProxyForRequestHeaders: false,
+            // Bigger Android buffer: mobile-data hiccups shouldn't run the
+            // song dry midway (2.0).
+            audioLoadConfiguration: const AudioLoadConfiguration(
+              androidLoadControl: AndroidLoadControl(
+                minBufferDuration: Duration(seconds: 30),
+                maxBufferDuration: Duration(minutes: 3),
+                bufferForPlaybackDuration: Duration(milliseconds: 1500),
+                bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
+              ),
+            ),
             audioPipeline: deckEq != null ? AudioPipeline(androidAudioEffects: [deckEq]) : null,
           );
           if (deckEq != null) _deckEq[p] = deckEq;
@@ -1079,6 +1089,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     _attempts = 0;
     _recovering = false;
+    _failedClients.clear();
     _lastGoodId = it.id;
     _lastGoodPosition = startAt ?? Duration.zero;
     _healthyFromMs = startAt?.inMilliseconds ?? 0;
@@ -1143,6 +1154,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Recovery attempts for the song that's playing (a fresh song starts at 0).
   int _attempts = 0;
   bool _recovering = false;
+  final Set<String> _failedClients = {};
   int _healthyFromMs = 0;
 
   // 2.0: last position the player reliably reported for the current song.
@@ -1170,10 +1182,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   /// How many times a broken song is re-fetched before Byte moves on.
-  int maxAttempts = 3;
+  int maxAttempts = 6;
 
   /// The pause before each retry (tests shorten it).
-  Duration Function(int attempt) retryBackoff = (n) => Duration(milliseconds: n <= 1 ? 0 : (n == 2 ? 800 : 2000));
+  Duration Function(int attempt) retryBackoff = (n) => Duration(milliseconds: n <= 1 ? 0 : (n == 2 ? 800 : (n == 3 ? 2000 : 4000)));
 
   /// "Couldn't play X, skipped" and similar one-off notes for the screen.
   final ValueNotifier<String?> notice = ValueNotifier(null);
@@ -1198,12 +1210,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         }
         if (token != _loadToken || current.value?.id != it.id) return;
         final failed = currentStream.value?.client;
+        if (failed != null && failed.isNotEmpty) _failedClients.add(failed);
         resolver.forget(it.id);
         try {
-          final src = await _sourceFor(it, avoid: _attempts > 1 && failed != null && failed.isNotEmpty ? {failed} : const {}, qualityOverride: _attempts >= 3 ? AudioQuality.low : (_attempts == 2 ? AudioQuality.normal : null));
+          // Fresh link every try, clients that already failed go last,
+          // quality steps down as attempts mount (2.0: songs stopping
+          // midway on Android must keep trying, not give up after 3).
+          final src = await _sourceFor(it, avoid: _attempts > 1 ? {..._failedClients} : const {}, qualityOverride: _attempts >= 4 ? AudioQuality.low : (_attempts >= 2 ? AudioQuality.normal : null));
           if (token != _loadToken) return;
           await _idle.stop();
-          await _load(_cur, src, initialPosition: startAt);
+          await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
           if (token != _loadToken) return;
           await _cur.setVolume(_gainFor(it));
           await _cur.setSpeed(settings.speed);
@@ -1360,12 +1376,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   // ── keeping a song alive ─────────────────────────────────────────────
   DateTime? _stallSince;
+  int _watchPosMs = -1;
+  DateTime? _watchPosAt;
 
   /// A link that doesn't start within this long is treated as broken.
   Duration loadTimeout = const Duration(seconds: 25);
 
   /// How long the player may sit buffering mid-song before Byte fetches a fresh link.
-  Duration stallTimeout = const Duration(seconds: 12);
+  Duration stallTimeout = const Duration(seconds: 8);
 
   /// The song's real length as YouTube reports it (null when unknown).
   int? _expectedMs(Item it) {
@@ -1381,7 +1399,19 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       return;
     }
     final buffering = p.playing && (p.processingState == ProcessingState.buffering || p.processingState == ProcessingState.loading);
-    if (!buffering || loading.value) {
+    // Frozen position while "ready" (a dead connection ExoPlayer hasn't
+    // reported yet) counts as a stall too.
+    final posMs = p.position.inMilliseconds;
+    if (p.playing && p.processingState == ProcessingState.ready && posMs != _watchPosMs) {
+      _watchPosMs = posMs;
+      _watchPosAt = DateTime.now();
+    }
+    final frozen = p.playing &&
+        p.processingState == ProcessingState.ready &&
+        _watchPosAt != null &&
+        DateTime.now().difference(_watchPosAt!) > stallTimeout &&
+        (_expectedMs(it) == null || posMs < _expectedMs(it)! - 5000);
+    if ((!buffering && !frozen) || loading.value) {
       _stallSince = null;
     } else {
       _stallSince ??= DateTime.now();
@@ -1392,7 +1422,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
     }
     // A good stretch of playback earns the retries back.
-    if (_attempts > 0 && p.playing && p.processingState == ProcessingState.ready && p.position.inMilliseconds - _healthyFromMs > 20000) _attempts = 0;
+    if (_attempts > 0 && p.playing && p.processingState == ProcessingState.ready && p.position.inMilliseconds - _healthyFromMs > 10000) { _attempts = 0; _failedClients.clear(); }
   }
 
   /// "Completed" long before the end means the connection gave out.

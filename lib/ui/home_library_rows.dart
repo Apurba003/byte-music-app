@@ -36,13 +36,9 @@ List<LocalPlaylist> byteMadePlaylists(Library lib) {
   return l;
 }
 
-/// Plays a Byte playlist from Home (and remembers it for the order) and opens it.
+/// Opens a Byte playlist from Home. Viewing must not start playback —
+/// only the playlist's own Play/Shuffle buttons (or a song tap) play.
 void openBytePlaylist(BuildContext context, LocalPlaylist p) {
-  final lib = Services.i.library;
-  if (p.items.isNotEmpty) {
-    Services.i.player.playItems(p.items, from: p.name);
-    lib.notePlaylistPlayed(p.id);
-  }
   pushPage(context, PlaylistScreen(id: p.id));
 }
 
@@ -97,7 +93,8 @@ class HomeLibraryRows extends StatelessWidget {
   }
 }
 
-/// "Liked songs · N songs": tap plays them and opens the full list; ▶ only plays.
+/// "Liked songs · N songs": tap opens the full list (no playback);
+/// only the ▶ button plays.
 class _LikedCard extends StatelessWidget {
   final List<Item> likes;
   const _LikedCard({required this.likes});
@@ -118,10 +115,7 @@ class _LikedCard extends StatelessWidget {
             label: 'Liked songs, ${songCount(likes.length)}',
             child: Pressable(
               key: const ValueKey('home-liked'),
-              onTap: () {
-                play();
-                pushPage(context, const LikedScreen());
-              },
+              onTap: () => pushPage(context, const LikedScreen()),
               child: Container(
                 height: 76,
                 padding: const EdgeInsets.all(10),
