@@ -35,6 +35,15 @@ class PositionClock {
   bool playing = false;
   double speed = 1;
   void set(int posMs, {bool? playing, double? speed}) {
+    // 2.0.1 web lyrics: browsers report position coarsely/late, and the
+    // 250 ms tick re-basing the clock on a stale report made the floating
+    // lyric animation stutter backwards. While playing, never re-base
+    // backwards by a small amount (seeks/pauses pass playing != true or
+    // jump far, and still apply at once) — same smooth float as the APK.
+    if (playing == true && this.playing && posMs < nowMs && nowMs - posMs < 1200) {
+      if (speed != null) this.speed = speed;
+      return;
+    }
     _baseMs = posMs;
     _baseAt = DateTime.now().millisecondsSinceEpoch;
     if (playing != null) this.playing = playing;
@@ -1152,6 +1161,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
   }
 
+  int get _attemptCap => kIsWeb ? 3 : maxAttempts;
+
   /// Recovery attempts for the song that's playing (a fresh song starts at 0).
   int _attempts = 0;
   bool _recovering = false;
@@ -1183,7 +1194,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   /// How many times a broken song is re-fetched before Byte moves on.
-  int maxAttempts = 6;
+  int maxAttempts = 6; // web uses 3 (see _attemptCap): the same direct link retried 6 times only delays the skip
 
   /// The pause before each retry (tests shorten it).
   Duration Function(int attempt) retryBackoff = (n) => Duration(milliseconds: n <= 1 ? 0 : (n == 2 ? 800 : (n == 3 ? 2000 : 4000)));
@@ -1202,7 +1213,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final token = _loadToken;
     Object err = e;
     try {
-      while (!it.isLocal && _attempts < maxAttempts) {
+      while (!it.isLocal && _attempts < _attemptCap) {
         _attempts++;
         if (_attempts > 1) {
           // A dropped connection: wait for it instead of burning the retries.
@@ -1382,7 +1393,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   DateTime? _watchPosAt;
 
   /// A link that doesn't start within this long is treated as broken.
-  Duration loadTimeout = const Duration(seconds: 25);
+  Duration loadTimeout = const Duration(seconds: kIsWeb ? 15 : 25);
 
   /// How long the player may sit buffering mid-song before Byte fetches a fresh link.
   Duration stallTimeout = const Duration(seconds: 8);
@@ -1408,7 +1419,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _watchPosMs = posMs;
       _watchPosAt = DateTime.now();
     }
-    final frozen = p.playing &&
+    final frozen = !kIsWeb && p.playing &&
         p.processingState == ProcessingState.ready &&
         _watchPosAt != null &&
         DateTime.now().difference(_watchPosAt!) > stallTimeout &&
@@ -1430,11 +1441,19 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// "Completed" long before the end means the connection gave out.
   bool _endedEarly(AudioPlayer p) {
     final it = current.value;
-    if (it == null || it.isLocal || remote != null || _attempts >= maxAttempts) return false;
-    final pos = p.position.inMilliseconds;
+    if (it == null || it.isLocal || remote != null || _attempts >= _attemptCap) return false;
+    // 2.0.1 web fix: browsers report position 0 the moment a song ends, so
+    // judge by the furthest spot actually reached. Without this every web
+    // song looked "ended early", recovery reloaded it near its end, it
+    // completed again, and the same song played over and over.
+    var pos = p.position.inMilliseconds;
+    if (_lastGoodId == it.id && _lastGoodPosition.inMilliseconds > pos) pos = _lastGoodPosition.inMilliseconds;
     final want = _expectedMs(it);
     final known = p.duration?.inMilliseconds ?? want;
     if (want == null || known == null) return false;
+    // The web file can be a few seconds shorter than the YouTube length:
+    // reaching the player's own duration is a natural end.
+    if (p.duration != null && pos >= p.duration!.inMilliseconds - 2500) return false;
     return pos < known - 5000 && pos < want - 5000;
   }
 
