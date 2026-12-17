@@ -1,6 +1,7 @@
 # Byte 🎵
 
-A simple, reliable music player for Android, built with Flutter.
+A simple, reliable music player for Android and the web (iPhone-friendly),
+built with Flutter. Web version: https://apurba003.github.io/byte-music-app/
 
 **Created and owned by [Apurba Laskar](https://github.com/Apurba003) (@Apurba003).**
 
@@ -24,12 +25,24 @@ Install the APK on your phone (allow "install from unknown sources" if asked).
   retries with a fresh stream URL at a lower quality and **resumes from the
   same position** — the song never restarts from the beginning. If a song
   truly cannot play, it skips to the next one with a message.
+- **Home**: Trending now, Charts, New releases and Top playlists shelves
+  (JioSaavn browse modules) with tap-to-open cards
+- **Search tabs**: Songs / Albums / Artists / Playlists, with album and
+  playlist pages (play all, shuffle) and artist pages (top songs + albums)
+- **Queue page**: see the queue, tap to jump, remove items, clear;
+  play-next and add-to-queue from any song's menu
+- Song menu everywhere (long-press or ⋮): play next, add to queue, like,
+  add to playlist, download, share, lyrics
 - Liked songs and recently played, stored on the device
+- Playlists with share/import code, **import from a pasted song list**
+  (one "Title - Artist" per line), and **backup/restore** of the whole
+  library as JSON via clipboard
 - **AudioLab**: equalizer presets (Flat, Bass Boost, Vocal, Treble, Rock,
   Pop, Jazz, Classical), bass/treble sliders, playback speed control
-  (0.5x–2x) and a sleep timer. Effects are applied through the Android
-  audio pipeline; on phones without audio effects they simply do nothing
-  instead of crashing.
+  (0.5x–2x), sleep timer (minutes or end of song), **crossfade 0–12s**
+  and a **streaming quality selector** (Auto / 320 / 160 / 96 kbps).
+  Effects are applied through the Android audio pipeline; on phones
+  without audio effects they simply do nothing instead of crashing.
 
 ## Build it yourself
 

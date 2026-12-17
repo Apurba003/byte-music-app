@@ -17,7 +17,19 @@ planned, not fake buttons.
 - Playlist share/import by code
 - Downloads for offline play, local music files from the phone
 - Stats: most-played songs with play counts
-- Theme accent colours, dark UI
+- Theme accent colours, dark UI in the old Byte style (black background,
+  pink/red brand, floating glass mini-player, shelves)
+- Home shelves: Trending now, Charts, New releases, Top playlists
+  (JioSaavn browse modules, curated-search fallback)
+- Search tabs: Songs / Albums / Artists / Playlists; album & playlist
+  pages (play all, shuffle); artist pages (top songs, top albums)
+- Queue page (jump, remove, clear) + play next / add to queue
+- Song menu everywhere: play next, queue, like, playlist, download,
+  share, lyrics
+- Playlist import from a pasted text list (Title - Artist per line)
+- Backup / restore of the whole library as JSON via clipboard
+- Crossfade 0-12s (fade-out/fade-in on track change), sleep timer
+  end-of-song option, streaming quality selector (Auto/320/160/96)
 
 ## Planned phases
 
@@ -25,7 +37,6 @@ planned, not fake buttons.
 - Spotify / YouTube Music / JioSaavn / Gaana / Apple Music / Amazon Music /
   SoundCloud / Deezer playlist import (needs each service's login flow;
   the old app had these, they must be rebuilt one by one and tested)
-- Backup / restore of library and playlists (export/import file)
 - Cloud sync
 
 ### Phase 3 - Social and casting
@@ -38,7 +49,7 @@ planned, not fake buttons.
 - Recommendations ("For You")
 - SMB / WebDAV network music sources
 - Lock-screen artwork styles and icon packs from the old app
-- Crossfade and gapless playback
+- True two-deck crossfade / automix transitions
 
 ## Notes
 
