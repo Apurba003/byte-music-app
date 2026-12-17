@@ -637,7 +637,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 for (final entry in _accents.entries)
                   ChoiceChip(
                     label: Text(entry.key),
-                    selected: accentColor.value.value == entry.value,
+                    selected: accentColor.value.toARGB32() == entry.value,
                     onSelected: (_) async {
                       accentColor.value = Color(entry.value);
                       await store.setAccentColor(entry.value);
