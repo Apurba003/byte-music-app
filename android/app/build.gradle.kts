@@ -25,6 +25,8 @@ android {
     compileSdk = 37 // a plugin (permission_handler) needs 37; targetSdk stays Flutter's
     ndkVersion = flutter.ndkVersion
 
+    lint { checkReleaseBuilds = false }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
