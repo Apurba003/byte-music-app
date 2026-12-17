@@ -339,6 +339,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// Where a freshly loaded song would start: now, or after the gap.
   void _startLoaded(int token) {
+    if (token != _loadToken) return; // a newer tap superseded this load
     if (token == _gapToken) {
       if (_gapHeld) {
         _clearGap();
@@ -421,6 +422,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// server play address stays as backup.
   static Future<Uri?> Function(Item it, AudioQuality q)? webFallbackUrl;
 
+  /// Web build: resolve [it]'s link ahead of time (next queue song), so
+  /// tapping Next starts instantly instead of waiting on the catalogue.
+  static void Function(Item it, AudioQuality q)? webPrefetch;
+
   /// Addon and SMB songs: the app wires these up (see services.dart).
   Future<AudioSource?> Function(Item it)? externalSource;
 
@@ -455,10 +460,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // resolution is refused from its address and answers 502), then the
     // Byte web server finds and streams the audio in one call.
     if (kIsWeb && webPlayUrl != null) {
-      final q = qualityOverride ?? await _quality();
+      // No connectivity round-trip on web; the catalogue race is the wait.
+      final q = qualityOverride ?? settings.wifiQuality;
       _gains[it.id] = 1.0;
       try {
-        final direct = await webFallbackUrl?.call(it, q).timeout(const Duration(seconds: 9));
+        final direct = await webFallbackUrl?.call(it, q).timeout(const Duration(seconds: 6));
         if (direct != null) return AudioSource.uri(direct);
       } catch (_) {}
       final id = it.kind == ItemKind.video ? await _officialAudioId(it.id) : it.id;
@@ -585,7 +591,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _cancelFade(finishIncoming: false);
     queueModel.load(playable, start: s, shuffle: shuffle);
     _preparedOnIdle = null;
-    if (shuffle != null && rememberShuffle) await library.put('shuffle', shuffle);
+    if (shuffle != null && rememberShuffle) unawaited(library.put('shuffle', shuffle));
     _queueChanged();
     await _playCurrent(startPaused: startPaused);
     if (radio && !playable[s].isLocal) {
@@ -1105,6 +1111,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _healthyFromMs = startAt?.inMilliseconds ?? 0;
     _stallSince = null;
     error.value = null;
+    loading.value = true; // instant feedback on tap (2.0.3)
     current.value = it;
     sessionSeen.add(it.id);
     if (it.isOnPhone) unawaited(AudioFormats.of(it.id.substring(6))); // the real format, for the badge
@@ -1114,9 +1121,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _broadcast(_cur);
     if (settings.saveHistory) unawaited(library.addHistory(it));
     _prefetchCovers();
+    _prefetchNextWeb(); // next links resolve while this song loads/plays
     if (remote != null) {
       await _cur.stop();
       await remote!.load(it, startAt: startAt);
+      if (token == _loadToken) loading.value = false;
       return;
     }
     _automixKick(it);
@@ -1136,16 +1145,19 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await _cur.setVolume(_gainFor(it));
       await _cur.setSpeed(settings.speed);
       _startLoaded(token);
+      loading.value = false;
       _broadcast(_cur);
+      _prefetchNextWeb();
       return;
     }
-    loading.value = true;
     try {
-      await _idle.stop();
+      // 2.0.3: the old song must stop the moment another is tapped, not
+      // keep playing while the new one is fetched (Apu's bug, worst on
+      // web where fetching takes seconds). Pause both decks now, without
+      // awaiting them, and fetch in parallel.
+      unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+      unawaited(_idle.stop().then((_) {}, onError: (_) {}));
       _preparedOnIdle = null;
-      // A deck that ended still counts as "playing" and would start the new
-      // song the moment it loads: hold it for the gap (or a paused load).
-      if (token == _gapToken) await _cur.pause();
       final src = await _sourceFor(it);
       if (token != _loadToken) return; // user moved on meanwhile
       await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
@@ -1153,11 +1165,20 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await _cur.setVolume(_gainFor(it));
       await _cur.setSpeed(settings.speed);
       _startLoaded(token);
+      _prefetchNextWeb();
     } catch (e) {
       if (token != _loadToken) return;
       await _handleLoadError(it, e, startAt);
     } finally {
       if (token == _loadToken) loading.value = false;
+    }
+  }
+
+  /// Web: resolve the next two queue songs' links while this one plays.
+  void _prefetchNextWeb() {
+    if (!kIsWeb || webPrefetch == null) return;
+    for (final n in queueModel.playOrder.skip(queueModel.position + 1).take(2)) {
+      webPrefetch!(n, settings.wifiQuality);
     }
   }
 
@@ -1294,6 +1315,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   void _onPlayerState(AudioPlayer p, PlayerState s) {
+    // 2.0.3: while a tapped song loads, the deck still holds the old one;
+    // its state must not move the new song's clock (fake progress in the
+    // video: 0:27→0:32 under "Loading stream…") or end the new track.
+    if (loading.value) return;
     if (p == _cur) {
       if (s.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
       clock.set(p.position.inMilliseconds, playing: s.playing && s.processingState == ProcessingState.ready, speed: p.speed);
@@ -1506,8 +1531,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> _onTick() async {
     _maybeSaveResume(); // 1.4.5: last song + spot survive Byte being closed
     final p = _cur;
-    if (p.playing && p.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
-    if (p.playing) clock.set(p.position.inMilliseconds, playing: p.processingState == ProcessingState.ready, speed: p.speed);
+    if (!loading.value && p.playing && p.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
+    if (!loading.value && p.playing) clock.set(p.position.inMilliseconds, playing: p.processingState == ProcessingState.ready, speed: p.speed);
     _watchdog(p);
     _sleepTick();
     _easeTick();
