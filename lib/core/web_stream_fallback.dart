@@ -29,20 +29,29 @@ class WebStreamFallback {
       return v == null ? null : Uri.parse(v);
     }
     Uri? out;
-    try {
-      final query = [it.title, if (it.artistLine.isNotEmpty) it.artistLine].join(' ');
-      final res = await _c
-          .get(Uri.parse(_base).replace(queryParameters: {'query': query, 'limit': '10'}))
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode == 200) {
-        final data = (jsonDecode(res.body) as Map)['data'] as Map?;
-        final results = (data?['results'] as List? ?? const []).whereType<Map>().toList();
-        out = pickMatch(it, results, q);
-      }
-    } catch (_) {
-      out = null;
+    // 2.0.1: some songs skipped without playing because the first search
+    // (title + artist) found no confident match. Retry with the cleaned
+    // title alone and a wider result list before giving up.
+    final cleanTitle = it.title.replaceAll(RegExp(r'\(from [^)]*\)', caseSensitive: false), '').replaceAll(RegExp(r'\b(feat|ft)\.?\b.*', caseSensitive: false), '').trim();
+    final queries = <String>{
+      [it.title, if (it.artistLine.isNotEmpty) it.artistLine].join(' '),
+      if (cleanTitle.isNotEmpty) cleanTitle,
+      if (cleanTitle.isNotEmpty && it.artistLine.isNotEmpty) '$cleanTitle ${it.artistLine.split(',').first}',
+    };
+    for (final query in queries) {
+      try {
+        final res = await _c
+            .get(Uri.parse(_base).replace(queryParameters: {'query': query, 'limit': '20'}))
+            .timeout(const Duration(seconds: 8));
+        if (res.statusCode == 200) {
+          final data = (jsonDecode(res.body) as Map)['data'] as Map?;
+          final results = (data?['results'] as List? ?? const []).whereType<Map>().toList();
+          out = pickMatch(it, results, q);
+          if (out != null) break;
+        }
+      } catch (_) {}
     }
-    _cache[key] = out?.toString();
+    if (out != null) _cache[key] = out.toString(); // failures retry next time (2.0.1)
     if (_cache.length > 200) _cache.remove(_cache.keys.first);
     return out;
   }
