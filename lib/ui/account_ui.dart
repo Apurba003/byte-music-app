@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../data/account.dart';
+import '../data/cloud_sync.dart' show SyncState;
 import '../services.dart';
 import 'screens/login_screen.dart';
 import 'screens/settings_screen.dart';
@@ -110,7 +111,7 @@ class _Switcher extends StatelessWidget {
               radius: BorderRadius.circular(28),
               tint: Theme.of(context).brightness == Brightness.dark ? const Color(0xE62A2A2D) : const Color(0xE6FBFBFC),
               child: ListenableBuilder(
-                listenable: Listenable.merge([acc, Services.i.cloud]),
+                listenable: Listenable.merge([acc, Services.i.cloud, Services.i.sync]),
                 builder: (context, _) => Padding(
                   padding: const EdgeInsets.fromLTRB(0, 18, 0, 8),
                   child: Column(
@@ -163,15 +164,27 @@ class _Switcher extends StatelessWidget {
                         _row(context, icon: Icons.manage_accounts_outlined, title: 'Manage accounts', onTap: () => go(const ManageAccountsScreen())),
                       const Divider(height: 14, indent: 20, endIndent: 20),
                       // Byte's own account: same likes, playlists and settings everywhere
-                      if (Services.i.cloud.signedIn)
+                      if (Services.i.cloud.signedIn) ...[
                         _row(
                           context,
                           key: const ValueKey('acct-byte'),
                           icon: Icons.cloud_done_outlined,
                           title: 'Byte account',
-                          sub: Services.i.cloud.email,
+                          sub: '${Services.i.cloud.email} · ${switch (Services.i.sync.state) { SyncState.synced => 'Synced', SyncState.syncing => 'Syncing…', SyncState.offline => 'Offline — will sync', SyncState.notReady => 'Sync not switched on', SyncState.error => 'Sign in again to sync', SyncState.signedOut => 'Signed out' }}',
                           onTap: () => go(const SyncScreen()),
-                        )
+                        ),
+                        _row(
+                          context,
+                          key: const ValueKey('acct-sync-now'),
+                          icon: Icons.sync_rounded,
+                          title: 'Sync now',
+                          sub: 'Likes, playlists and history to every device',
+                          onTap: () {
+                            Navigator.of(context).pop();
+                            Services.i.sync.syncNow();
+                          },
+                        ),
+                      ]
                       else ...[
                         _row(
                           context,
