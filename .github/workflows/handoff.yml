@@ -3,10 +3,6 @@
 name: hand-off
 on:
   workflow_dispatch:
-    inputs:
-      run_id:
-        description: Build run id whose files to hand off
-        required: true
 permissions:
   actions: read
   contents: read

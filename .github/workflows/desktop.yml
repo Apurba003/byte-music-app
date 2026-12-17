@@ -5,27 +5,7 @@
 name: Byte desktop builds
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['.github/**', 'README.md', 'installer/**', 'test_shots/**', 'test_live/**']
   workflow_dispatch:
-    inputs:
-      publish:
-        description: "Publish the GitHub Release v<version> (otherwise a pre-release called pipeline-test)"
-        type: boolean
-        default: false
-      only:
-        description: "Platforms to build: all, or any of windows linux apple"
-        type: string
-        default: all
-      tag:
-        description: "Release tag instead of v<version> (e.g. v1.4.5-pc1); file names get the same suffix"
-        type: string
-        default: ''
-      mac_runner:
-        description: "Runner for the macOS + iPhone job (macos-latest is arm64; Intel when arm64 runners are short)"
-        type: string
-        default: macos-15-intel
 
 permissions:
   contents: write
