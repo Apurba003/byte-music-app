@@ -448,13 +448,18 @@ class CloudSync extends ChangeNotifier {
     _schedule(lazy.contains(coll) && p.every((k) => lazy.contains(k.split('|').first)) ? lazyEvery : debounce);
   }
 
+  DateTime? _timerAt;
+
   void _schedule(Duration d) {
     if (!active) return;
+    final at = DateTime.now().add(d);
     if (_timer?.isActive ?? false) {
-      // a sooner sync wins over a later one
-      if (d >= debounce) return;
+      // a sooner sync wins over a later one (a like must not wait behind
+      // the lazy stats/now-playing batch)
+      if (_timerAt != null && !_timerAt!.isAfter(at)) return;
       _timer!.cancel();
     }
+    _timerAt = at;
     _timer = Timer(d, () => syncNow());
   }
 
