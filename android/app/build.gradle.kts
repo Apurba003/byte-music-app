@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.apurba003.byteapp"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
