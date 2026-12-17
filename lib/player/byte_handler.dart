@@ -135,6 +135,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   final ValueNotifier<Item?> current = ValueNotifier(null);
   final ValueNotifier<String?> error = ValueNotifier(null);
   final ValueNotifier<bool> loading = ValueNotifier(false);
+
+  /// The load the person paused while it was still fetching: that song
+  /// loads but does not start (2.0.4 QA: Pause during "Loading stream…"
+  /// used to be ignored and the song started anyway; Play during the
+  /// fetch used to resume the OLD song). Token-based, so a newer tap
+  /// makes it stale by itself.
+  int _heldLoadToken = -1;
+  bool get _loadHeld => loading.value && _heldLoadToken == _loadToken;
   final ValueNotifier<int> queueVersion = ValueNotifier(0);
 
   /// Set while a Cast device plays the queue; the phone stays quiet.
@@ -243,9 +251,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
   // During the pause between songs the next one waits at its start (the
   // deck may still hold the song that just ended).
-  Duration get position => _restoredAt ?? (inGap && !_gapLoaded ? Duration.zero : _cur.position);
-  Duration? get duration => remote?.remoteDuration ?? _cur.duration ?? (current.value?.durationSec == null ? null : Duration(seconds: current.value!.durationSec!));
-  bool get playing => remote != null ? remote!.remotePlaying : (_cur.playing || inGap);
+  // While a tapped song loads, the deck still holds the old one: position
+  // and duration are the NEW song's (the frozen clock / its known length),
+  // never the old song's (2.0.4 QA).
+  Duration get position => _restoredAt ?? (loading.value ? Duration(milliseconds: clock.nowMs) : (inGap && !_gapLoaded ? Duration.zero : _cur.position));
+  Duration? get duration =>
+      remote?.remoteDuration ??
+      (loading.value && current.value?.durationSec != null ? Duration(seconds: current.value!.durationSec!) : _cur.duration) ??
+      (current.value?.durationSec == null ? null : Duration(seconds: current.value!.durationSec!));
+  bool get playing => remote != null ? remote!.remotePlaying : (_cur.playing || inGap || (loading.value && !_loadHeld && !(_gapToken == _loadToken && _gapHeld)));
 
   /// Is sound actually coming out (false during the pause between songs)?
   /// Listen together follows this, so guests start with the host.
@@ -340,6 +354,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Where a freshly loaded song would start: now, or after the gap.
   void _startLoaded(int token) {
     if (token != _loadToken) return; // a newer tap superseded this load
+    if (_heldLoadToken == token) {
+      // Paused while it fetched: loaded and ready, but stays paused.
+      _heldLoadToken = -1;
+      _clearGap();
+      clock.set(clock.nowMs, playing: false);
+      _broadcast(_cur);
+      return;
+    }
     if (token == _gapToken) {
       if (_gapHeld) {
         _clearGap();
@@ -824,6 +846,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> play() async {
     if (current.value == null) return;
     if (remote != null) return remote!.remotePlay();
+    // Play while a tapped song is still fetching: it starts the moment it
+    // is ready — never resume the old song sitting in the deck (2.0.4 QA).
+    if (loading.value && !(_gapToken == _loadToken)) {
+      if (_heldLoadToken == _loadToken) {
+        _heldLoadToken = -1;
+        _broadcast(_cur);
+      }
+      return;
+    }
+    _heldLoadToken = -1;
     // Play during the pause between songs: start the next one now.
     if (_gapToken >= 0 && _gapToken == _loadToken) {
       if (_gapLoaded) {
@@ -867,6 +899,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> pause() async {
     if (remote != null) return remote!.remotePause();
     if (_holdGap()) return;
+    // Pause while a tapped song is still fetching: it loads paused
+    // instead of starting anyway (2.0.4 QA).
+    if (loading.value) {
+      _heldLoadToken = _loadToken;
+      unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+      _broadcast(_cur);
+      return;
+    }
     _cancelFade(finishIncoming: true);
     final fade = pauseFadeMs();
     if (fade > 0 && _cur.playing) {
@@ -883,6 +923,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> stop() async {
     _userStopped = true; // 1.4.5: only Stop (or a swipe) takes the notification away
     _loadToken++; // cancel any in-flight recovery/skip: Stop means stop (2.0)
+    loading.value = false; // 2.0.4 QA: Stop during a fetch left "loading" stuck on
+    _heldLoadToken = -1;
+    clock.set(clock.nowMs, playing: false);
     _restoredAt = null;
     _clearGap();
     _cancelFade(finishIncoming: false);
@@ -1142,8 +1185,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _idle = old;
       _preparedOnIdle = null;
       await old.stop();
+      // 2.0.4 QA: a newer tap during these awaits owns the decks and the
+      // loading flag now — this stale start must not clear its loading
+      // (that unfroze the new song's clock on the old position).
+      if (token != _loadToken) return;
       await _cur.setVolume(_gainFor(it));
+      if (token != _loadToken) return;
       await _cur.setSpeed(settings.speed);
+      if (token != _loadToken) return;
       _startLoaded(token);
       loading.value = false;
       _broadcast(_cur);
@@ -1170,7 +1219,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (token != _loadToken) return;
       await _handleLoadError(it, e, startAt);
     } finally {
-      if (token == _loadToken) loading.value = false;
+      if (token == _loadToken) {
+        loading.value = false;
+        _broadcast(_cur); // final state (playing/position/speed) once loaded
+      }
     }
   }
 
@@ -1256,7 +1308,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           if (token != _loadToken) return;
           await _cur.setVolume(_gainFor(it));
           await _cur.setSpeed(settings.speed);
-          unawaited(_cur.play());
+          // Paused while it fetched (2.0.4 QA): recovered, but stays paused.
+          if (_heldLoadToken == token) {
+            _heldLoadToken = -1;
+            clock.set(startAt.inMilliseconds, playing: false);
+          } else {
+            unawaited(_cur.play());
+          }
           _healthyFromMs = startAt.inMilliseconds;
           error.value = null;
           _broadcast(_cur);
@@ -1279,8 +1337,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         await waitOnline();
         if (current.value?.id == id && token == _loadToken && error.value != null) {
           error.value = null;
-          await _playCurrent(startAt: at);
-          if (!_cur.playing) unawaited(_cur.play());
+          final held = _heldLoadToken == token; // paused while waiting (2.0.4 QA)
+          await _playCurrent(startAt: at, startPaused: held);
+          if (!held && !_cur.playing) unawaited(_cur.play());
         }
         return;
       }
@@ -1289,7 +1348,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       // Don't get stuck on one broken song: move on after a beat, and say so.
       final id = it.id;
       Future.delayed(const Duration(milliseconds: 1800), () {
-        if (current.value?.id == id && token == _loadToken && error.value != null && queueModel.peekNext(userInitiated: true) != null) {
+        // Paused while it fetched: don't skip-and-play behind their back.
+        if (current.value?.id == id && token == _loadToken && _heldLoadToken != token && error.value != null && queueModel.peekNext(userInitiated: true) != null) {
           notice.value = 'Couldn\'t play ${it.title}, skipped';
           skipToNext();
         }
@@ -1659,7 +1719,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     if (sleep.value.$1 == SleepMode.endOfTrack && endAt >= ms - 300) return;
     // Dead air at the end (more than a second): fade out and end there.
-    if (endAt < ms - 1000 && pos >= endAt - tailFadeMs && _tailFor != cur.id) {
+    // The tick runs every 250 ms, so start half a tick early: the fade
+    // then ends at the music's end instead of up to 250 ms into the
+    // silence (2.0.4 QA flake: cut landed at 20.19 s for a 20 s ending).
+    if (endAt < ms - 1000 && pos >= endAt - tailFadeMs - 125 && _tailFor != cur.id) {
       _tailFor = cur.id;
       _fadeOutAndEnd(cur.id);
     }
@@ -1903,7 +1966,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       remoteChanged();
       return;
     }
-    final playingNow = p.playing || inGap;
+    // While a tapped song loads the deck still holds the old one: report
+    // the new song's intent and frozen spot, not the old song's progress
+    // (2.0.4 QA: lock-screen seek bar jumped with the previous song).
+    final playingNow = loading.value ? playing : (p.playing || inGap);
     playbackState.add(
       PlaybackState(
         controls: [MediaControl.skipToPrevious, if (playingNow) MediaControl.pause else MediaControl.play, MediaControl.skipToNext],
@@ -1926,10 +1992,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           playing: playingNow,
         ),
         playing: playingNow,
-        updatePosition: _restoredAt ?? p.position,
-        bufferedPosition: p.bufferedPosition,
-        // during the pause between songs the next one waits at 0:00
-        speed: inGap && !p.playing ? 0 : p.speed,
+        updatePosition: _restoredAt ?? (loading.value ? Duration(milliseconds: clock.nowMs) : p.position),
+        bufferedPosition: loading.value ? Duration(milliseconds: clock.nowMs) : p.bufferedPosition,
+        // during the pause between songs (and while a tapped song loads)
+        // the next one waits at its start: no fake progress
+        speed: loading.value || (inGap && !p.playing) ? 0 : p.speed,
         queueIndex: queueModel.position < 0 ? null : queueModel.position,
         shuffleMode: queueModel.shuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
         repeatMode: switch (queueModel.repeat) {
@@ -1940,10 +2007,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         errorMessage: error.value,
       ),
     );
-    // the real duration once the stream is open
+    // the real duration once the stream is open (not while loading: the
+    // deck's duration is still the previous song's — 2.0.4 QA)
     final d = p.duration;
     final mi = mediaItem.value;
-    if (d != null && mi != null && mi.duration != d && mi.id == current.value?.id) {
+    if (!loading.value && d != null && mi != null && mi.duration != d && mi.id == current.value?.id) {
       _publish(mi.copyWith(duration: d));
     }
   }
