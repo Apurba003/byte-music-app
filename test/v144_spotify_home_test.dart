@@ -11,6 +11,7 @@ import 'package:byte/data/spotify_sync.dart';
 import 'package:byte/data/spotify_web.dart';
 import 'package:byte/services.dart';
 import 'package:byte/ui/screens/home_screen.dart';
+import 'package:byte/ui/screens/playlist_screen.dart';
 import 'package:byte/ui/service_rows.dart';
 import 'package:byte/ui/sync_help.dart';
 import 'package:flutter/material.dart';
@@ -263,7 +264,7 @@ void main() {
     expect(find.textContaining('No automatic sync yet'), findsOneWidget);
     expect(find.textContaining('From JioSaavn'), findsOneWidget);
   });
-  testWidgets('Home: logged in + 2 playlists → "From Spotify" row, Liked first; tap an unimported one → brought in + plays; again → opens at once', (tester) async {
+  testWidgets('Home: logged in + 2 playlists → "From Spotify" row, Liked first; tap an unimported one → brought in + opens (no autoplay); again → opens at once', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -293,7 +294,9 @@ void main() {
     }
     expect(acc.reads, 1);
     expect(sv.spotifySync.imported(acc.ls.first)!.items.length, 3);
-    expect(sv.player.current.value?.title, 'Zinda');
+    // viewing must not start playback — only Play/song tap plays
+    expect(sv.player.current.value, isNull);
+    expect(find.byType(PlaylistScreen, skipOffstage: false), findsWidgets);
     expect(find.byKey(const ValueKey('bringing-in')), findsNothing);
     await tester.runAsync(() => sv.player.stop());
 
@@ -305,7 +308,8 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('home-spotify-pl_gym')));
     await tester.pump(const Duration(milliseconds: 600));
     expect(acc.reads, 1, reason: 'imported: opens instantly');
-    expect(sv.player.current.value?.title, 'Zinda');
+    expect(sv.player.current.value, isNull);
+    expect(find.byType(PlaylistScreen, skipOffstage: false), findsWidgets);
     await tester.runAsync(() => sv.player.stop());
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 30));

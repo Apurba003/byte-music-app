@@ -867,6 +867,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   @override
   Future<void> stop() async {
     _userStopped = true; // 1.4.5: only Stop (or a swipe) takes the notification away
+    _loadToken++; // cancel any in-flight recovery/skip: Stop means stop (2.0)
     _restoredAt = null;
     _clearGap();
     _cancelFade(finishIncoming: false);
@@ -1230,6 +1231,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           return;
         } catch (e2) {
           err = e2;
+          if (token != _loadToken) return;
         }
       }
       if (token != _loadToken) return;
