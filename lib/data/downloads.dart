@@ -251,6 +251,7 @@ class Downloads extends ChangeNotifier {
 
 /// Downloads [url] into [out] in 4 MB ranges (YouTube serves big files that way).
 Future<void> fetchToFile(Uri url, File out, int? total, String? ua, void Function(double) onProgress) async {
+  if (total != null && total <= 0) total = null; // unknown length, not zero
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
   final sink = out.openWrite();
   var got = 0;
@@ -263,11 +264,18 @@ Future<void> fetchToFile(Uri url, File out, int? total, String? ua, void Functio
       req.headers.set(HttpHeaders.rangeHeader, 'bytes=$got-${end ?? ''}');
       final res = await req.close().timeout(const Duration(seconds: 30));
       if (res.statusCode != 200 && res.statusCode != 206) throw HttpException('download refused (${res.statusCode})');
+      var chunkBytes = 0;
       await for (final b in res.timeout(const Duration(seconds: 30))) {
         sink.add(b);
         got += b.length;
-        if (total != null && total > 0) onProgress(got / total);
+        chunkBytes += b.length;
+        // Clamp: a wrong contentLength must not push progress past 1
+        // (the progress ring asserts outside 0..1).
+        if (total != null && total > 0) onProgress((got / total).clamp(0.0, 1.0));
       }
+      // 2.0.4 QA: an empty 206 chunk with bytes still owed looped here
+      // forever re-asking for the same range.
+      if (chunkBytes == 0 && total != null && got < total) throw const HttpException('download stopped early');
       if (total == null || got >= total || res.statusCode == 200) break;
     }
   } finally {

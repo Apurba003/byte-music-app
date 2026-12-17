@@ -387,13 +387,15 @@ class CloudSync extends ChangeNotifier {
     }
   }
 
-  /// Signed out: stop, and forget which account this device belonged to
-  /// (the data stays on the phone).
+  /// Signed out: stop syncing (the data stays on the phone). The account
+  /// marker and any waiting changes are kept (2.0.4 QA): signing back
+  /// into the SAME account then resumes where it left off — edits and
+  /// unlikes made while signed out still go up, instead of the merge
+  /// reset resurrecting deleted likes/playlists. A different account
+  /// signing in still gets the first-join merge in [start].
   Future<void> stop() async {
     await _stopBackend();
     _uid = null;
-    await _meta?.delete('uid');
-    await _meta?.delete('pending');
     state = SyncState.signedOut;
     message = null;
     remoteNow.value = null;
