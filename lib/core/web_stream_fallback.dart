@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:hive_ce/hive.dart';
 import 'package:http/http.dart' as http;
 
 import 'models.dart';
@@ -14,50 +16,149 @@ import 'streams.dart';
 /// title, artist and duration) and plays its direct MP4 audio link, which
 /// browsers — including iPhone Safari — play natively with seeking.
 /// Android never uses this; its own stream resolution is unchanged.
+///
+/// 2.0.3 (fetch speed): the catalogue search takes ~1–2 s per query, and
+/// the old code ran up to three queries one after another, so a song could
+/// wait ~5 s before starting. Now all query variants race in parallel and
+/// the first confident match wins, resolved links are cached persistently
+/// (Hive → localStorage on web, all qualities from one search), repeat
+/// taps share one in-flight search, and the handler prefetches the next
+/// queue song while the current one plays.
 class WebStreamFallback {
   static const _base = 'https://jiosaavn-api-privatecvc2.vercel.app/search/songs';
+  static const _boxName = 'web_streams';
+  static const _ttl = Duration(days: 3);
   final http.Client _c;
-  final Map<String, String?> _cache = {};
+
+  /// id → quality name → link (one search fills every quality).
+  final Map<String, Map<String, String>> _cache = {};
+  final Map<String, Future<Uri?>> _inflight = {};
+  Box? _box;
+  bool _boxTried = false;
 
   WebStreamFallback({http.Client? client}) : _c = client ?? http.Client();
 
-  /// Direct audio URL for [it] at [q], or null when no confident match.
-  Future<Uri?> urlFor(Item it, AudioQuality q) async {
-    final key = '${it.id}|${q.name}';
-    if (_cache.containsKey(key)) {
-      final v = _cache[key];
-      return v == null ? null : Uri.parse(v);
+  /// Opens the persistent cache (best effort; tests/no-Hive just skip it).
+  Future<Box?> _openBox() async {
+    if (_boxTried) return _box;
+    _boxTried = true;
+    try {
+      _box = Hive.isBoxOpen(_boxName) ? Hive.box(_boxName) : await Hive.openBox(_boxName);
+    } catch (_) {
+      _box = null;
     }
-    Uri? out;
-    // 2.0.1: some songs skipped without playing because the first search
-    // (title + artist) found no confident match. Retry with the cleaned
-    // title alone and a wider result list before giving up.
-    final cleanTitle = it.title.replaceAll(RegExp(r'\(from [^)]*\)', caseSensitive: false), '').replaceAll(RegExp(r'\b(feat|ft)\.?\b.*', caseSensitive: false), '').trim();
-    final queries = <String>{
-      [it.title, if (it.artistLine.isNotEmpty) it.artistLine].join(' '),
-      if (cleanTitle.isNotEmpty) cleanTitle,
-      if (cleanTitle.isNotEmpty && it.artistLine.isNotEmpty) '$cleanTitle ${it.artistLine.split(',').first}',
-    };
-    for (final query in queries) {
-      try {
-        final res = await _c
-            .get(Uri.parse(_base).replace(queryParameters: {'query': query, 'limit': '20'}))
-            .timeout(const Duration(seconds: 8));
-        if (res.statusCode == 200) {
-          final data = (jsonDecode(res.body) as Map)['data'] as Map?;
-          final results = (data?['results'] as List? ?? const []).whereType<Map>().toList();
-          out = pickMatch(it, results, q);
-          if (out != null) break;
-        }
-      } catch (_) {}
-    }
-    if (out != null) _cache[key] = out.toString(); // failures retry next time (2.0.1)
-    if (_cache.length > 200) _cache.remove(_cache.keys.first);
-    return out;
+    return _box;
   }
 
-  /// Best-matching result's audio link for [q]; null below confidence bar.
-  static Uri? pickMatch(Item it, List<Map> results, AudioQuality q) {
+  /// Warms DNS/TLS/connection to the catalogue so the first tap is fast.
+  void warmUp() {
+    unawaited(_openBox());
+    unawaited(_c
+        .get(Uri.parse(_base).replace(queryParameters: {'query': 'a', 'limit': '1'}))
+        .timeout(const Duration(seconds: 6))
+        .then((_) {}, onError: (_) {}));
+  }
+
+  /// Fire-and-forget resolve so [it] is instant when its turn comes.
+  void prefetch(Item it, AudioQuality q) {
+    if (it.isLocal || it.isAddon || it.isSmb || it.isDav) return;
+    unawaited(urlFor(it, q).then((_) {}, onError: (_) {}));
+  }
+
+  /// Direct audio URL for [it] at [q], or null when no confident match.
+  Future<Uri?> urlFor(Item it, AudioQuality q) {
+    final hit = _cache[it.id]?[q.name] ?? _cache[it.id]?.values.firstOrNull;
+    if (hit != null) return Future.value(Uri.parse(hit));
+    final key = '${it.id}|${q.name}';
+    return _inflight.putIfAbsent(key, () async {
+      try {
+        return await _resolve(it, q);
+      } finally {
+        _inflight.remove(key);
+      }
+    });
+  }
+
+  Future<Uri?> _resolve(Item it, AudioQuality q) async {
+    // Persistent cache from an earlier session.
+    final box = await _openBox();
+    final saved = box?.get(it.id);
+    if (saved is Map) {
+      final ts = saved['ts'];
+      if (ts is int && DateTime.now().millisecondsSinceEpoch - ts < _ttl.inMilliseconds) {
+        final links = (saved['links'] as Map?)?.map((k, v) => MapEntry('$k', '$v')) ?? {};
+        if (links.isNotEmpty) {
+          _remember(it.id, links);
+          final hit = links[q.name] ?? links.values.first;
+          return Uri.parse(hit);
+        }
+      }
+    }
+
+    final cleanTitle = it.title
+        .replaceAll(RegExp(r'\(from [^)]*\)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'\b(feat|ft)\.?\b.*', caseSensitive: false), '')
+        .trim();
+    final queries = <String>{
+      [it.title, if (it.artistLine.isNotEmpty) it.artistLine].join(' '),
+      if (cleanTitle.isNotEmpty && it.artistLine.isNotEmpty) '$cleanTitle ${it.artistLine.split(',').first}',
+      if (cleanTitle.isNotEmpty) cleanTitle,
+    }.toList();
+
+    // Race every variant at once. A strong match (score ≥ 80) is accepted
+    // the moment it lands; a weaker one waits a short grace period for a
+    // better-scoring answer so speed never picks the wrong version.
+    final done = Completer<({int score, Map<String, String> links})?>();
+    var pending = queries.length;
+    ({int score, Map<String, String> links})? best;
+    Timer? grace;
+    void finish() {
+      grace?.cancel();
+      if (!done.isCompleted) done.complete(best);
+    }
+
+    for (final query in queries) {
+      unawaited(_search(it, query).then((r) {
+        pending--;
+        if (r != null && (best == null || r.score > best!.score)) best = r;
+        if (best != null && best!.score >= 80) {
+          finish();
+        } else if (pending == 0) {
+          finish();
+        } else if (best != null) {
+          grace ??= Timer(const Duration(milliseconds: 700), finish);
+        }
+      }));
+    }
+    final winner = await done.future;
+    if (winner == null) return null; // failures retry next time (2.0.1)
+    _remember(it.id, winner.links);
+    unawaited(box?.put(it.id, {'ts': DateTime.now().millisecondsSinceEpoch, 'links': winner.links}) ?? Future.value());
+    final hit = winner.links[q.name] ?? winner.links.values.firstOrNull;
+    return hit == null ? null : Uri.parse(hit);
+  }
+
+  void _remember(String id, Map<String, String> links) {
+    _cache[id] = links;
+    if (_cache.length > 300) _cache.remove(_cache.keys.first);
+  }
+
+  Future<({int score, Map<String, String> links})?> _search(Item it, String query) async {
+    try {
+      final res = await _c
+          .get(Uri.parse(_base).replace(queryParameters: {'query': query, 'limit': '10'}))
+          .timeout(const Duration(seconds: 5));
+      if (res.statusCode != 200) return null;
+      final data = (jsonDecode(res.body) as Map)['data'] as Map?;
+      final results = (data?['results'] as List? ?? const []).whereType<Map>().toList();
+      return bestMatch(it, results);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Best match with every quality link, or null below the confidence bar.
+  static ({int score, Map<String, String> links})? bestMatch(Item it, List<Map> results) {
     Map? best;
     var bestScore = 0;
     for (final r in results) {
@@ -68,15 +169,27 @@ class WebStreamFallback {
       }
     }
     if (best == null || bestScore < 60) return null;
-    final links = (best['downloadUrl'] as List? ?? const []).whereType<Map>().toList();
-    if (links.isEmpty) return null;
-    String? link;
-    final want = switch (q) { AudioQuality.low => '96kbps', AudioQuality.normal => '160kbps', AudioQuality.high => '320kbps' };
-    for (final l in links) {
-      if (l['quality'] == want) link = l['link'] as String?;
+    final links = <String, String>{};
+    for (final l in (best['downloadUrl'] as List? ?? const []).whereType<Map>()) {
+      final quality = switch ('${l['quality']}') {
+        '96kbps' => AudioQuality.low.name,
+        '160kbps' => AudioQuality.normal.name,
+        '320kbps' => AudioQuality.high.name,
+        _ => null,
+      };
+      final link = l['link'] as String?;
+      if (quality != null && link != null) links[quality] = link;
     }
-    link ??= links.last['link'] as String?;
-    return link == null ? null : Uri.tryParse(link);
+    if (links.isEmpty) return null;
+    return (score: bestScore, links: links);
+  }
+
+  /// Best-matching result's audio link for [q]; null below confidence bar.
+  static Uri? pickMatch(Item it, List<Map> results, AudioQuality q) {
+    final m = bestMatch(it, results);
+    if (m == null) return null;
+    final hit = m.links[q.name] ?? m.links.values.lastOrNull;
+    return hit == null ? null : Uri.tryParse(hit);
   }
 
   /// 0-100: title words dominate, artist and duration confirm.
