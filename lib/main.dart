@@ -20,6 +20,7 @@ import 'brand.dart';
 import 'core/innertube.dart';
 import 'core/net.dart';
 import 'core/streams.dart';
+import 'core/web_stream_fallback.dart';
 import 'data/account.dart';
 import 'data/downloads.dart';
 import 'data/library.dart';
@@ -125,6 +126,8 @@ Future<void> main() async {
     NoWebViewPlatform.install(); // sign-in pages need the app; say so instead of crashing
     unawaited(WebProxy.net.ping());
     ByteAudioHandler.webPlayUrl = (id, q) => WebProxy.playUrl(id, low: q == AudioQuality.low);
+    final webFallback = WebStreamFallback();
+    ByteAudioHandler.webFallbackUrl = webFallback.urlFor;
   }
   final yt = InnerTube(net, gl: settings.contentRegion, hl: settings.language);
   final resolver = StreamResolver(yt);

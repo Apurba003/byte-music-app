@@ -396,6 +396,12 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Web build: the address a song's audio streams from (see lib/web/).
   static Uri Function(String videoId, AudioQuality q)? webPlayUrl;
 
+  /// Web build: direct audio link for a song when the web server cannot
+  /// resolve YouTube streams from its own address (see
+  /// lib/core/web_stream_fallback.dart). Tried first on the web; the
+  /// server play address stays as backup.
+  static Future<Uri?> Function(Item it, AudioQuality q)? webFallbackUrl;
+
   /// Addon and SMB songs: the app wires these up (see services.dart).
   Future<AudioSource?> Function(Item it)? externalSource;
 
@@ -426,11 +432,18 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (_normalizeNow && an != null) _gains[it.id] = loudnessGain(an.loudnessDb);
       return AudioSource.uri(Uri.file(cached));
     }
-    // Web: the Byte web server finds and streams the audio in one call.
+    // Web: direct-link fallback first (the web server's own YouTube
+    // resolution is refused from its address and answers 502), then the
+    // Byte web server finds and streams the audio in one call.
     if (kIsWeb && webPlayUrl != null) {
-      final id = it.kind == ItemKind.video ? await _officialAudioId(it.id) : it.id;
+      final q = qualityOverride ?? await _quality();
       _gains[it.id] = 1.0;
-      return AudioSource.uri(webPlayUrl!(id, qualityOverride ?? await _quality()));
+      try {
+        final direct = await webFallbackUrl?.call(it, q).timeout(const Duration(seconds: 9));
+        if (direct != null) return AudioSource.uri(direct);
+      } catch (_) {}
+      final id = it.kind == ItemKind.video ? await _officialAudioId(it.id) : it.id;
+      return AudioSource.uri(webPlayUrl!(id, q));
     }
     final AudioStream s;
     try {
