@@ -26,6 +26,8 @@ Future<void> main() async {
     store.addRecent(song);
   };
   accentColor.value = Color(await store.accentColor());
+  audioHandler.preferredQuality = await store.preferredQuality();
+  audioHandler.crossfadeSeconds = await store.crossfadeSeconds();
   runApp(const ByteApp());
 }
 
@@ -42,9 +44,24 @@ class ByteApp extends StatelessWidget {
         theme: ThemeData.dark(useMaterial3: true).copyWith(
           colorScheme: ColorScheme.dark(
             primary: accent,
-            surface: const Color(0xFF121212),
+            secondary: const Color(0xFFFF4563),
+            surface: const Color(0xFF1B191A),
           ),
-          scaffoldBackgroundColor: const Color(0xFF0A0A0A),
+          scaffoldBackgroundColor: Colors.black,
+          appBarTheme: const AppBarTheme(
+            backgroundColor: Colors.black,
+            surfaceTintColor: Colors.transparent,
+            titleTextStyle: TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.4,
+              color: Colors.white,
+            ),
+          ),
+          navigationBarTheme: const NavigationBarThemeData(
+            backgroundColor: Color(0xFF1B191A),
+            indicatorColor: Color(0x33FF4563),
+          ),
         ),
         home: const HomePage(),
       ),
@@ -67,10 +84,17 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _searchController = TextEditingController();
+  List<HomeSection> _sections = [];
   List<Song> _results = [];
+  List<BrowseItem> _albumResults = [];
+  List<BrowseItem> _artistResults = [];
+  List<BrowseItem> _playlistResults = [];
+  String _query = '';
+  int _searchTab = 0; // 0 songs, 1 albums, 2 artists, 3 playlists
   List<Song> _liked = [];
   List<Song> _recent = [];
   bool _loading = true;
+  bool _searching = false;
   String? _error;
   int _tab = 0;
   StreamSubscription<String>? _msgSub;
@@ -98,12 +122,12 @@ class _HomePageState extends State<HomePage> {
       _error = null;
     });
     try {
-      final songs = await SaavnApi.search('top hindi hits 2026');
+      final sections = await SaavnApi.homeSections();
       final liked = await store.liked();
       final recent = await store.recent();
       if (!mounted) return;
       setState(() {
-        _results = songs;
+        _sections = sections;
         _liked = liked;
         _recent = recent;
         _loading = false;
@@ -120,79 +144,190 @@ class _HomePageState extends State<HomePage> {
   Future<void> _search(String query) async {
     if (query.trim().isEmpty) return;
     setState(() {
-      _loading = true;
+      _searching = true;
+      _query = query.trim();
       _error = null;
       _tab = 0;
+      _searchTab = 0;
     });
     try {
-      final songs = await SaavnApi.search(query.trim());
+      final results = await Future.wait([
+        SaavnApi.search(_query),
+        SaavnApi.searchAlbums(_query).catchError((_) => <BrowseItem>[]),
+        SaavnApi.searchArtists(_query).catchError((_) => <BrowseItem>[]),
+        SaavnApi.searchPlaylists(_query).catchError((_) => <BrowseItem>[]),
+      ]);
       if (!mounted) return;
       setState(() {
-        _results = songs;
-        _loading = false;
+        _results = results[0] as List<Song>;
+        _albumResults = results[1] as List<BrowseItem>;
+        _artistResults = results[2] as List<BrowseItem>;
+        _playlistResults = results[3] as List<BrowseItem>;
+        _searching = false;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _loading = false;
+        _searching = false;
         _error = 'Search failed. Check your internet and retry.';
       });
     }
   }
 
-  Future<void> _play(List<Song> songs, int index) async {
-    await store.addRecent(songs[index]);
-    await audioHandler.playSongs(songs, index);
-    final recent = await store.recent();
-    if (mounted) setState(() => _recent = recent);
+  void _clearSearch() {
+    setState(() {
+      _query = '';
+      _results = [];
+      _albumResults = [];
+      _artistResults = [];
+      _playlistResults = [];
+      _error = null;
+    });
+    _searchController.clear();
   }
 
-  Widget _songTile(List<Song> songs, int index) {
-    final song = songs[index];
-    return StreamBuilder<MediaItem?>(
-      stream: audioHandler.mediaItem,
-      builder: (context, snapshot) {
-        final isCurrent = snapshot.data?.id == song.id;
+  Widget _songTile(List<Song> songs, int index) =>
+      SongTile(songs: songs, index: index);
+
+  Widget _homeBody() {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null) {
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_error!),
+            const SizedBox(height: 12),
+            ElevatedButton(onPressed: _loadHome, child: const Text('Retry')),
+          ],
+        ),
+      );
+    }
+    if (_query.isNotEmpty) return _searchBody();
+    return RefreshIndicator(
+      onRefresh: _loadHome,
+      child: ListView(
+        padding: const EdgeInsets.only(bottom: 110),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: Text(
+              'Home',
+              style: TextStyle(
+                fontSize: 34,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.9,
+              ),
+            ),
+          ),
+          for (final section in _sections) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 20, 16, 10),
+              child: Text(
+                section.title,
+                style: const TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 190,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: section.items.length,
+                itemBuilder: (context, i) =>
+                    BrowseCard(item: section.items[i]),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _searchBody() {
+    if (_searching) return const Center(child: CircularProgressIndicator());
+    final tabs = ['Songs', 'Albums', 'Artists', 'Playlists'];
+    Widget body;
+    switch (_searchTab) {
+      case 1:
+        body = _browseList(_albumResults, 'No albums found');
+      case 2:
+        body = _browseList(_artistResults, 'No artists found');
+      case 3:
+        body = _browseList(_playlistResults, 'No playlists found');
+      default:
+        body = _songList(_results, 'No songs found');
+    }
+    return Column(
+      children: [
+        SizedBox(
+          height: 48,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            children: [
+              for (var i = 0; i < tabs.length; i++)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(tabs[i]),
+                    selected: _searchTab == i,
+                    onSelected: (_) => setState(() => _searchTab = i),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(child: body),
+      ],
+    );
+  }
+
+  Widget _browseList(List<BrowseItem> items, String emptyText) {
+    if (items.isEmpty) return Center(child: Text(emptyText));
+    return ListView.builder(
+      padding: const EdgeInsets.only(bottom: 110),
+      itemCount: items.length,
+      itemBuilder: (context, i) {
+        final item = items[i];
         return ListTile(
           leading: ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: song.image.isEmpty
+            borderRadius: BorderRadius.circular(
+              item.type == 'artist' ? 26 : 8,
+            ),
+            child: item.image.isEmpty
                 ? Container(
                     width: 52,
                     height: 52,
-                    color: Colors.white12,
+                    color: const Color(0xFF252224),
                     child: const Icon(Icons.music_note),
                   )
                 : Image.network(
-                    song.image,
+                    item.image,
                     width: 52,
                     height: 52,
                     fit: BoxFit.cover,
-                    errorBuilder: (_, __, ___) => Container(
-                      width: 52,
-                      height: 52,
-                      color: Colors.white12,
-                      child: const Icon(Icons.music_note),
-                    ),
                   ),
           ),
-          title: Text(
-            song.title,
+          title: Text(item.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            item.subtitle,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: isCurrent ? const Color(0xFF1ED760) : null,
-              fontWeight: isCurrent ? FontWeight.bold : null,
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => item.type == 'artist'
+                  ? ArtistPage(item: item)
+                  : CollectionPage(item: item),
             ),
           ),
-          subtitle: Text(
-            song.artist,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          trailing: Text(fmtDuration(Duration(seconds: song.durationSeconds))),
-          onTap: () => _play(songs, index),
-          onLongPress: () => showSongMenu(context, song),
         );
       },
     );
@@ -212,23 +347,7 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(_error!),
-                  const SizedBox(height: 12),
-                  ElevatedButton(
-                    onPressed: _loadHome,
-                    child: const Text('Retry'),
-                  ),
-                ],
-              ),
-            )
-          : _songList(_results, 'No songs found'),
+      _homeBody(),
       _songList(_liked, 'No liked songs yet. Tap the heart in the player.'),
       _songList(_recent, 'Nothing played yet'),
       const PlaylistsPage(),
@@ -236,9 +355,28 @@ class _HomePageState extends State<HomePage> {
     ];
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          'Byte',
-          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 26),
+        title: RichText(
+          text: const TextSpan(
+            children: [
+              TextSpan(
+                text: 'b) ',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 26,
+                  color: Color(0xFFFF4563),
+                ),
+              ),
+              TextSpan(
+                text: 'Byte',
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 24,
+                  letterSpacing: -0.5,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
           IconButton(
@@ -268,8 +406,14 @@ class _HomePageState extends State<HomePage> {
               textInputAction: TextInputAction.search,
               onSubmitted: _search,
               decoration: InputDecoration(
-                hintText: 'Search songs, artists...',
+                hintText: 'Search songs, albums, artists, playlists...',
                 prefixIcon: const Icon(Icons.search),
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: _clearSearch,
+                      ),
                 filled: true,
                 fillColor: Colors.white10,
                 border: OutlineInputBorder(
@@ -323,56 +467,118 @@ class MiniPlayer extends StatelessWidget {
       builder: (context, snapshot) {
         final item = snapshot.data;
         if (item == null) return const SizedBox.shrink();
-        return Material(
-          color: const Color(0xFF1C1C1C),
-          child: ListTile(
-            leading: item.artUri == null
-                ? const Icon(Icons.music_note)
-                : ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: Image.network(
-                      item.artUri.toString(),
-                      width: 44,
-                      height: 44,
-                      fit: BoxFit.cover,
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+          child: Material(
+            color: const Color(0xE61C1C1E),
+            elevation: 8,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const PlayerPage()),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ListTile(
+                    dense: true,
+                    leading: item.artUri == null
+                        ? const Icon(Icons.music_note)
+                        : ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: Image.network(
+                              item.artUri.toString(),
+                              width: 44,
+                              height: 44,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                    title: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(
+                      item.artist ?? '',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Color(0xFF98989F)),
+                    ),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          icon: const Icon(Icons.queue_music),
+                          tooltip: 'Queue',
+                          onPressed: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const QueuePage(),
+                            ),
+                          ),
+                        ),
+                        StreamBuilder<PlaybackState>(
+                          stream: audioHandler.playbackState,
+                          builder: (context, stateSnap) {
+                            final playing =
+                                stateSnap.data?.playing ?? false;
+                            final buffering =
+                                stateSnap.data?.processingState ==
+                                    AudioProcessingState.buffering ||
+                                stateSnap.data?.processingState ==
+                                    AudioProcessingState.loading;
+                            if (buffering) {
+                              return const SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              );
+                            }
+                            return IconButton(
+                              icon: Icon(
+                                playing ? Icons.pause : Icons.play_arrow,
+                              ),
+                              onPressed: () => playing
+                                  ? audioHandler.pause()
+                                  : audioHandler.play(),
+                            );
+                          },
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.skip_next),
+                          onPressed: () => audioHandler.skipToNext(),
+                        ),
+                      ],
                     ),
                   ),
-            title: Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            subtitle: Text(
-              item.artist ?? '',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: StreamBuilder<PlaybackState>(
-              stream: audioHandler.playbackState,
-              builder: (context, stateSnap) {
-                final playing = stateSnap.data?.playing ?? false;
-                final buffering =
-                    stateSnap.data?.processingState ==
-                        AudioProcessingState.buffering ||
-                    stateSnap.data?.processingState ==
-                        AudioProcessingState.loading;
-                if (buffering) {
-                  return const SizedBox(
-                    width: 24,
-                    height: 24,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  );
-                }
-                return IconButton(
-                  icon: Icon(playing ? Icons.pause : Icons.play_arrow),
-                  onPressed: () =>
-                      playing ? audioHandler.pause() : audioHandler.play(),
-                );
-              },
-            ),
-            onTap: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const PlayerPage()),
+                  StreamBuilder<Duration>(
+                    stream: audioHandler.player.positionStream,
+                    builder: (context, posSnap) {
+                      final total =
+                          audioHandler.player.duration?.inMilliseconds ?? 0;
+                      final pos = posSnap.data?.inMilliseconds ?? 0;
+                      return ClipRRect(
+                        borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(18),
+                        ),
+                        child: LinearProgressIndicator(
+                          value: total <= 0
+                              ? null
+                              : (pos / total).clamp(0.0, 1.0),
+                          minHeight: 2,
+                          backgroundColor: Colors.white12,
+                          color: const Color(0xFFFF4563),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -508,7 +714,7 @@ class _PlayerPageState extends State<PlayerPage> {
                       icon: Icon(
                         Icons.shuffle,
                         color: audioHandler.shuffleEnabled
-                            ? const Color(0xFF1ED760)
+                            ? const Color(0xFFFF5C78)
                             : null,
                       ),
                       onPressed: () async {
@@ -562,7 +768,7 @@ class _PlayerPageState extends State<PlayerPage> {
                         color:
                             audioHandler.repeatModeValue !=
                                 AudioServiceRepeatMode.none
-                            ? const Color(0xFF1ED760)
+                            ? const Color(0xFFFF5C78)
                             : null,
                       ),
                       onPressed: () async {
@@ -612,6 +818,21 @@ class _PlayerPageState extends State<PlayerPage> {
                       tooltip: 'Add to playlist',
                       onPressed: () => showAddToPlaylist(context, song),
                     ),
+                    IconButton(
+                      icon: const Icon(Icons.queue_music),
+                      tooltip: 'Queue',
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => const QueuePage(),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.more_vert),
+                      tooltip: 'More',
+                      onPressed: () => showSongMenu(context, song),
+                    ),
                   ],
                 ),
                 const Spacer(),
@@ -651,6 +872,9 @@ class _AudioLabPageState extends State<AudioLabPage> {
   double _treble = 0;
   double _speed = 1.0;
   int? _sleepMinutes;
+  bool _sleepAtEnd = false;
+  late double _crossfade = audioHandler.crossfadeSeconds;
+  late int _quality = audioHandler.preferredQuality;
 
   Future<void> _applyPreset(String name) async {
     setState(() => _selectedPreset = name);
@@ -747,10 +971,24 @@ class _AudioLabPageState extends State<AudioLabPage> {
             children: [
               ChoiceChip(
                 label: const Text('Off'),
-                selected: _sleepMinutes == null,
+                selected: _sleepMinutes == null && !_sleepAtEnd,
                 onSelected: (_) {
-                  setState(() => _sleepMinutes = null);
+                  setState(() {
+                    _sleepMinutes = null;
+                    _sleepAtEnd = false;
+                  });
                   audioHandler.setSleepTimer(null);
+                },
+              ),
+              ChoiceChip(
+                label: const Text('End of song'),
+                selected: _sleepAtEnd,
+                onSelected: (_) {
+                  setState(() {
+                    _sleepAtEnd = true;
+                    _sleepMinutes = null;
+                  });
+                  audioHandler.setSleepAtSongEnd(true);
                 },
               ),
               for (final minutes in [5, 10, 15, 30, 45, 60])
@@ -758,7 +996,10 @@ class _AudioLabPageState extends State<AudioLabPage> {
                   label: Text('$minutes min'),
                   selected: _sleepMinutes == minutes,
                   onSelected: (_) {
-                    setState(() => _sleepMinutes = minutes);
+                    setState(() {
+                      _sleepMinutes = minutes;
+                      _sleepAtEnd = false;
+                    });
                     audioHandler.setSleepTimer(Duration(minutes: minutes));
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
@@ -768,6 +1009,62 @@ class _AudioLabPageState extends State<AudioLabPage> {
                   },
                 ),
             ],
+          ),
+          const SizedBox(height: 28),
+          Text(
+            'Crossfade  ${_crossfade.toStringAsFixed(0)}s',
+            style: const TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          Slider(
+            min: 0,
+            max: 12,
+            divisions: 12,
+            value: _crossfade,
+            onChanged: (v) => setState(() => _crossfade = v),
+            onChangeEnd: (v) async {
+              audioHandler.crossfadeSeconds = v;
+              await store.setCrossfadeSeconds(v);
+            },
+          ),
+          const Text(
+            'Gaana badalte time awaaz dhire dhire kam aur zyada hogi.',
+            style: TextStyle(color: Colors.white60),
+          ),
+          const SizedBox(height: 28),
+          const Text(
+            'Streaming quality',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final (label, value) in [
+                ('Auto', 0),
+                ('320 kbps', 320),
+                ('160 kbps', 160),
+                ('96 kbps', 96),
+              ])
+                ChoiceChip(
+                  label: Text(label),
+                  selected: _quality == value,
+                  onSelected: (_) async {
+                    setState(() => _quality = value);
+                    audioHandler.preferredQuality = value;
+                    await store.setPreferredQuality(value);
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Auto mein sabse achhi quality se shuru hota hai, network '
+            'kamzor ho toh apne aap kam quality par resume hota hai.',
+            style: TextStyle(color: Colors.white60),
           ),
           const SizedBox(height: 28),
           const Text(

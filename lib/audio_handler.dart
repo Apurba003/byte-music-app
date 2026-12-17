@@ -67,8 +67,28 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   List<Song> _songs = [];
   int _index = -1;
-  int _attempt = 0; // 0 = 320kbps, 1 = 160kbps, 2 = 96kbps
-  static const _qualities = [320, 160, 96];
+  int _attempt = 0;
+
+  /// Preferred quality in kbps; 0 = Auto (start 320, fall back on error).
+  int preferredQuality = 0;
+
+  /// Crossfade length in seconds (0 = off, max 12). Implemented as a
+  /// fade-out / fade-in around track changes on the single player.
+  double crossfadeSeconds = 0;
+
+  /// Sleep timer: pause when the current song ends.
+  bool sleepAtSongEnd = false;
+
+  List<int> get _qualities {
+    switch (preferredQuality) {
+      case 160:
+        return const [160, 96];
+      case 96:
+        return const [96];
+      default: // Auto and 320 both start high and fall back on error.
+        return const [320, 160, 96];
+    }
+  }
   bool _recovering = false;
   bool _shuffle = false;
   AudioServiceRepeatMode _repeatMode = AudioServiceRepeatMode.none;
@@ -85,6 +105,52 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Song? get currentSong =>
       (_index >= 0 && _index < _songs.length) ? _songs[_index] : null;
   int get currentIndex => _index;
+  List<Song> get queueSongs => List.unmodifiable(_songs);
+
+  void _syncQueue() => queue.add(_songs.map(_toMediaItem).toList());
+
+  /// Play [song] right after the current one.
+  void playNext(Song song) {
+    if (_songs.isEmpty) {
+      playSongs([song], 0);
+      return;
+    }
+    _songs.insert(_index + 1, song);
+    _syncQueue();
+    _messageController.add('Will play next: ${song.title}');
+  }
+
+  void addToQueue(Song song) {
+    if (_songs.isEmpty) {
+      playSongs([song], 0);
+      return;
+    }
+    _songs.add(song);
+    _syncQueue();
+    _messageController.add('Added to queue: ${song.title}');
+  }
+
+  Future<void> jumpToQueueIndex(int index) async {
+    if (index < 0 || index >= _songs.length) return;
+    await _loadAndPlay(index, Duration.zero, attempt: 0);
+  }
+
+  void removeFromQueue(int index) {
+    if (index < 0 || index >= _songs.length || index == _index) return;
+    _songs.removeAt(index);
+    if (index < _index) _index--;
+    _syncQueue();
+    _broadcastState();
+  }
+
+  /// Keep only the currently playing song.
+  void clearQueue() {
+    final current = currentSong;
+    _songs = current == null ? [] : [current];
+    _index = current == null ? -1 : 0;
+    _syncQueue();
+    _broadcastState();
+  }
   bool get shuffleEnabled => _shuffle;
   AudioServiceRepeatMode get repeatModeValue => _repeatMode;
 
@@ -102,6 +168,18 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _songs = List.of(songs);
     queue.add(_songs.map(_toMediaItem).toList());
     await _loadAndPlay(startIndex, Duration.zero, attempt: 0);
+  }
+
+  Future<void> _fadeVolume(double from, double to, Duration over) async {
+    if (over <= Duration.zero) {
+      await _player.setVolume(to);
+      return;
+    }
+    const steps = 12;
+    for (var i = 1; i <= steps; i++) {
+      await _player.setVolume(from + (to - from) * i / steps);
+      await Future<void>.delayed(over ~/ steps);
+    }
   }
 
   Future<void> _loadAndPlay(
@@ -129,9 +207,23 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         }
         source = AudioSource.uri(Uri.parse(url), tag: item);
       }
+      final fade = crossfadeSeconds > 0 && startAt == Duration.zero;
+      if (fade) await _player.setVolume(0);
       await _player.setAudioSource(source, initialPosition: startAt);
       if (generation != _loadGeneration) return; // rapid tap: newer load wins
       await _player.play();
+      if (fade) {
+        final secs = crossfadeSeconds.clamp(0, 12);
+        unawaited(
+          _fadeVolume(
+            0,
+            1,
+            Duration(milliseconds: (secs * 500).round()),
+          ),
+        );
+      } else {
+        await _player.setVolume(1);
+      }
       if (startAt == Duration.zero) onSongStarted?.call(song);
     } catch (e) {
       if (generation == _loadGeneration) _handlePlaybackError(e);
@@ -172,6 +264,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> _onCompleted() async {
+    if (sleepAtSongEnd) {
+      sleepAtSongEnd = false;
+      await pause();
+      await seek(Duration.zero);
+      _messageController.add('Sleep timer: stopped at end of song');
+      _broadcastState();
+      return;
+    }
     if (_repeatMode == AudioServiceRepeatMode.one) {
       await _loadAndPlay(_index, Duration.zero, attempt: 0);
       return;
@@ -221,6 +321,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         _broadcastState();
         return;
       }
+    }
+    if (crossfadeSeconds > 0 && _player.playing && !fromCompletion) {
+      final secs = crossfadeSeconds.clamp(0, 12);
+      await _fadeVolume(
+        _player.volume,
+        0,
+        Duration(milliseconds: (secs * 500).round()),
+      );
     }
     await _loadAndPlay(next, Duration.zero, attempt: 0);
   }
@@ -298,11 +406,20 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   void setSleepTimer(Duration? duration) {
     _sleepTimer?.cancel();
+    sleepAtSongEnd = false;
     if (duration == null) return;
     _sleepTimer = Timer(duration, () async {
       await pause();
       _messageController.add('Sleep timer: playback paused');
     });
+  }
+
+  void setSleepAtSongEnd(bool enabled) {
+    _sleepTimer?.cancel();
+    sleepAtSongEnd = enabled;
+    if (enabled) {
+      _messageController.add('Sleep timer: will stop at end of this song');
+    }
   }
 
   void _broadcastState() {

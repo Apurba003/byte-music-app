@@ -40,6 +40,8 @@ class Song {
     localPath: localPath ?? this.localPath,
   );
 
+  static String cleanText(String? value) => _clean(value);
+
   static String _clean(String? value) {
     if (value == null) return '';
     return value

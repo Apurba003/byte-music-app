@@ -13,6 +13,8 @@ class LibraryStore {
   static const _downloadsKey = 'downloads';
   static const _statsKey = 'play_stats';
   static const _accentKey = 'accent_color';
+  static const _qualityKey = 'preferred_quality';
+  static const _crossfadeKey = 'crossfade_seconds';
 
   Future<List<Song>> _load(String key) async {
     final prefs = await SharedPreferences.getInstance();
@@ -209,11 +211,88 @@ class LibraryStore {
 
   Future<int> accentColor() async {
     final prefs = await SharedPreferences.getInstance();
-    return prefs.getInt(_accentKey) ?? 0xFF1ED760;
+    return prefs.getInt(_accentKey) ?? 0xFFFF4563;
   }
 
   Future<void> setAccentColor(int value) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_accentKey, value);
+  }
+
+  // ---- Playback settings ---------------------------------------------
+
+  /// 0 = Auto, otherwise 320 / 160 / 96 kbps.
+  Future<int> preferredQuality() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getInt(_qualityKey) ?? 0;
+  }
+
+  Future<void> setPreferredQuality(int value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_qualityKey, value);
+  }
+
+  Future<double> crossfadeSeconds() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getDouble(_crossfadeKey) ?? 0;
+  }
+
+  Future<void> setCrossfadeSeconds(double value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_crossfadeKey, value);
+  }
+
+  // ---- Backup / restore ----------------------------------------------
+
+  /// Whole library as one JSON string (copy/share anywhere).
+  Future<String> exportBackup() async {
+    final payload = {
+      'app': 'byte',
+      'backupVersion': 1,
+      'owner': 'Apurba Laskar',
+      'liked': (await liked()).map((s) => s.toJson()).toList(),
+      'recent': (await recent()).map((s) => s.toJson()).toList(),
+      'playlists': (await playlists()).map(
+        (name, songs) =>
+            MapEntry(name, songs.map((s) => s.toJson()).toList()),
+      ),
+      'accentColor': await accentColor(),
+      'preferredQuality': await preferredQuality(),
+      'crossfadeSeconds': await crossfadeSeconds(),
+    };
+    return json.encode(payload);
+  }
+
+  /// Restore a backup made by [exportBackup]. Returns a short summary,
+  /// or null if the text is not a Byte backup.
+  Future<String?> importBackup(String text) async {
+    try {
+      final payload = json.decode(text.trim()) as Map<String, dynamic>;
+      if (payload['app'] != 'byte') return null;
+      List<Song> parse(dynamic list) => ((list as List?) ?? const [])
+          .whereType<Map>()
+          .map((e) => Song.fromJson(e.cast<String, dynamic>()))
+          .toList();
+      final likedSongs = parse(payload['liked']);
+      final recentSongs = parse(payload['recent']);
+      await _save(_likedKey, likedSongs);
+      await _save(_recentKey, recentSongs);
+      final rawPlaylists =
+          (payload['playlists'] as Map?)?.cast<String, dynamic>() ?? {};
+      final restored = <String, List<Song>>{
+        for (final entry in rawPlaylists.entries)
+          entry.key: parse(entry.value),
+      };
+      await _savePlaylists(restored);
+      final accent = (payload['accentColor'] as num?)?.toInt();
+      if (accent != null) await setAccentColor(accent);
+      final quality = (payload['preferredQuality'] as num?)?.toInt();
+      if (quality != null) await setPreferredQuality(quality);
+      final crossfade = (payload['crossfadeSeconds'] as num?)?.toDouble();
+      if (crossfade != null) await setCrossfadeSeconds(crossfade);
+      return '${likedSongs.length} liked, ${restored.length} playlists restored';
+    } catch (_) {
+      return null;
+    }
   }
 }
