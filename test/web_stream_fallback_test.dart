@@ -2,6 +2,8 @@ import 'package:byte/core/models.dart';
 import 'package:byte/core/streams.dart';
 import 'package:byte/core/web_stream_fallback.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
   const item = Item(
@@ -39,5 +41,60 @@ void main() {
 
   test('no confident match returns null', () {
     expect(WebStreamFallback.pickMatch(item, [results.first], AudioQuality.high), isNull);
+  });
+
+  // 2.0.3: query variants race in parallel; first confident match wins
+  // and repeat taps share/cache instead of searching again.
+  test('parallel race + cache: one search round, then instant', () async {
+    var calls = 0;
+    final client = MockClient((req) async {
+      calls++;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      return http.Response(
+        '{"data":{"results":[{"name":"Gehra Hua","primaryArtists":"Arijit Singh","duration":"362","downloadUrl":[{"quality":"320kbps","link":"https://aac.saavncdn.com/y_320.mp4"}]}]}}',
+        200,
+      );
+    });
+    final fb = WebStreamFallback(client: client);
+    final sw = Stopwatch()..start();
+    final url = await fb.urlFor(item, AudioQuality.high);
+    sw.stop();
+    expect(url.toString(), 'https://aac.saavncdn.com/y_320.mp4');
+    // Sequential would take 3 x 300ms if early queries missed; race ~300ms.
+    expect(sw.elapsedMilliseconds, lessThan(700));
+    final callsAfterFirst = calls;
+    final again = await fb.urlFor(item, AudioQuality.high);
+    expect(again, url);
+    expect(calls, callsAfterFirst); // cached, no new search
+  });
+
+  // 2.0.4 QA: a prefetch at one quality and a tap at another share ONE
+  // search round for the song (not two), and each gets its own quality.
+  test('concurrent qualities share one search round', () async {
+    var calls = 0;
+    final client = MockClient((req) async {
+      calls++;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      return http.Response(
+        '{"data":{"results":[{"name":"Gehra Hua","primaryArtists":"Arijit Singh","duration":"362","downloadUrl":[{"quality":"96kbps","link":"https://aac.saavncdn.com/y_96.mp4"},{"quality":"320kbps","link":"https://aac.saavncdn.com/y_320.mp4"}]}]}}',
+        200,
+      );
+    });
+    final fb = WebStreamFallback(client: client);
+    final both = await Future.wait([fb.urlFor(item, AudioQuality.low), fb.urlFor(item, AudioQuality.high)]);
+    expect(both[0].toString(), 'https://aac.saavncdn.com/y_96.mp4');
+    expect(both[1].toString(), 'https://aac.saavncdn.com/y_320.mp4');
+    // one round = the query variants of a single resolve (≤3), not two rounds
+    expect(calls, lessThanOrEqualTo(3));
+  });
+
+  // 2.0.4 QA: missing asked quality falls to the nearest at-or-above,
+  // never silently to the lowest link in the map.
+  test('quality fallback picks nearest at-or-above, else best', () {
+    final links = {'low': 'l', 'high': 'h'};
+    expect(WebStreamFallback.pickLink(links, AudioQuality.normal), 'h');
+    expect(WebStreamFallback.pickLink(links, AudioQuality.high), 'h');
+    expect(WebStreamFallback.pickLink({'low': 'l', 'normal': 'n'}, AudioQuality.high), 'n');
+    expect(WebStreamFallback.pickLink(const {}, AudioQuality.high), isNull);
   });
 }

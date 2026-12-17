@@ -297,6 +297,29 @@ void main() {
     expect(server.byUser['user-1']!.containsKey('likes|later'), isFalse);
   });
 
+  // 2.0.4 QA: signing back into the same account must not resurrect what
+  // was unliked while signed out (the merge reset used to wipe the
+  // waiting deletion and pull the account's old row back down).
+  test('sign out, unlike + like, sign back in (same account): the unlike sticks', () async {
+    final (a, b) = await two();
+    await a.signIn();
+    await b.signIn();
+    await a.box('likes').put('keep', liked('keep'));
+    await a.box('likes').put('drop', liked('drop'));
+    await a.settle();
+    await b.settle();
+    expect(b.box('likes').keys.toSet(), {'keep', 'drop'});
+    await a.sync.stop();
+    await a.box('likes').delete('drop');
+    await a.box('likes').put('later', liked('later'));
+    await a.signIn(); // same account again
+    await a.settle();
+    await b.settle();
+    expect(a.box('likes').keys.toSet(), {'keep', 'later'}, reason: 'unliked while signed out stays unliked here');
+    expect(b.box('likes').keys.toSet(), {'keep', 'later'}, reason: 'and the deletion + new like reach the other phone');
+    expect(server.byUser['user-1']!['likes|drop']!.deleted, isTrue);
+  });
+
   group('the real server client (requests checked, no network)', () {
     final seen = <http.Request>[];
     SupabaseClient client(http.Response Function(http.Request) answer) => SupabaseClient(

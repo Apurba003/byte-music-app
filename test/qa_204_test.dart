@@ -1,0 +1,192 @@
+// ignore_for_file: unnecessary_overrides
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:byte/core/models.dart';
+import 'package:byte/data/downloads.dart';
+import 'package:byte/player/byte_handler.dart';
+import 'package:byte/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'helpers.dart';
+
+Item s(String id, {int sec = 200}) => Item(kind: ItemKind.song, id: id, title: 'Song $id', artists: const [ArtistRef('A')], durationSec: sec);
+
+// Intentional: super creates the real client, bypassing flutter_test's mock.
+class _RealHttp extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) => super.createHttpClient(context);
+}
+
+/// 2.0.4 QA: song-change races (latest tap wins, old audio stops, clock
+/// frozen while loading, pause/play/stop during the fetch) and the
+/// download writer's guards. The catalogue answer for a "slow" song is
+/// held on a gate so the loading state can be inspected mid-flight.
+void main() {
+  late Services sv;
+  late ByteAudioHandler p;
+  final gates = <String, Completer<void>>{};
+
+  setUp(() async {
+    gates.clear();
+    sv = await makeServices(
+      net: FakeNet((r, body) async {
+        if (r.url.toString().contains('/player')) {
+          final id = (jsonDecode(body) as Map)['videoId'] as String;
+          final gate = gates[id];
+          if (gate != null) await gate.future;
+        }
+        return catalogue(r, body);
+      }),
+    );
+    p = sv.player;
+    sv.settings.autoplay = false;
+    sv.settings.normalizeVolume = false;
+    sv.settings.verifyStreams = false;
+    sv.settings.crossfadeSeconds = 0;
+    fakeAudio.durationFor = (uri) => uri.contains('qaBBBBBBBB2') ? const Duration(seconds: 180) : const Duration(seconds: 200);
+  });
+  tearDown(() async {
+    for (final g in gates.values) {
+      if (!g.isCompleted) g.complete();
+    }
+    await p.stop();
+  });
+
+  Future<void> until(bool Function() ok, {int ms = 8000}) async {
+    final end = DateTime.now().add(Duration(milliseconds: ms));
+    while (!ok()) {
+      if (DateTime.now().isAfter(end)) fail('timed out');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+
+  bool anyPlaying() => fakeAudio.players.values.any((x) => x.playing);
+  bool playingId(String id) => fakeAudio.players.values.any((x) => x.playing && (x.uri?.contains('/$id/') ?? false));
+
+  test('tap a slow song: old stops at once, clock/position/duration are the new song\'s and frozen, pause during fetch holds it', () async {
+    await p.playItems([s('qaAAAAAAAA1')]);
+    await until(() => playingId('qaAAAAAAAA1'));
+    await p.seek(const Duration(seconds: 30));
+    await until(() => playingId('qaAAAAAAAA1'));
+
+    gates['qaBBBBBBBB2'] = Completer<void>();
+    final tap = p.playItems([s('qaBBBBBBBB2', sec: 180)]);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(p.current.value!.id, 'qaBBBBBBBB2');
+    expect(p.loading.value, isTrue);
+    expect(anyPlaying(), isFalse, reason: 'old song stops the moment another is tapped');
+    expect(p.clock.nowMs, lessThan(1000));
+    expect(p.position, lessThan(const Duration(seconds: 1)));
+    expect(p.duration, const Duration(seconds: 180), reason: 'not the old deck\'s 200 s');
+    expect(p.playbackState.value.playing, isTrue, reason: 'intent: it will play');
+    expect(p.playbackState.value.updatePosition, lessThan(const Duration(seconds: 1)));
+    expect(p.playbackState.value.speed, 0, reason: 'no fake progress on the lock screen');
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(p.clock.nowMs, lessThan(1000), reason: 'clock frozen during load');
+
+    // Play during the fetch must not resume the old song.
+    await p.play();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(anyPlaying(), isFalse);
+    expect(p.loading.value, isTrue);
+
+    // Pause during the fetch: loads paused, does not start anyway.
+    await p.pause();
+    expect(p.playbackState.value.playing, isFalse);
+    gates['qaBBBBBBBB2']!.complete();
+    await tap;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(p.current.value!.id, 'qaBBBBBBBB2');
+    expect(p.loading.value, isFalse);
+    expect(anyPlaying(), isFalse, reason: 'paused during fetch stays paused');
+    expect(p.playing, isFalse);
+
+    await p.play();
+    await until(() => playingId('qaBBBBBBBB2'));
+  });
+
+  test('latest tap wins: a slower earlier tap never replaces the newer song', () async {
+    await p.playItems([s('qaAAAAAAAA1')]);
+    gates['qaBBBBBBBB2'] = Completer<void>();
+    gates['qaCCCCCCCC3'] = Completer<void>();
+    final tapB = p.playItems([s('qaBBBBBBBB2', sec: 180)]);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final tapC = p.playItems([s('qaCCCCCCCC3')]);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(p.current.value!.id, 'qaCCCCCCCC3');
+    gates['qaCCCCCCCC3']!.complete();
+    await tapC;
+    await until(() => playingId('qaCCCCCCCC3'));
+    gates['qaBBBBBBBB2']!.complete();
+    await tapB;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(p.current.value!.id, 'qaCCCCCCCC3');
+    expect(playingId('qaCCCCCCCC3'), isTrue);
+    expect(p.loading.value, isFalse);
+  });
+
+  test('stop during the fetch: loading clears and nothing starts when the answer lands', () async {
+    await p.playItems([s('qaAAAAAAAA1')]);
+    gates['qaBBBBBBBB2'] = Completer<void>();
+    final tap = p.playItems([s('qaBBBBBBBB2', sec: 180)]);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(p.loading.value, isTrue);
+    await p.stop();
+    expect(p.loading.value, isFalse, reason: 'not stuck on "loading" after Stop');
+    gates['qaBBBBBBBB2']!.complete();
+    await tap;
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(anyPlaying(), isFalse);
+    expect(p.loading.value, isFalse);
+  });
+
+  group('download writer guards', () {
+    late HttpServer server;
+    late Directory dir;
+    tearDown(() async {
+      await server.close(force: true);
+      await dir.delete(recursive: true);
+    });
+
+    Future<File> out() async {
+      dir = await Directory.systemTemp.createTemp('byte_qa_dl_');
+      return File('${dir.path}/song.m4a.part');
+    }
+
+    // flutter_test mocks HttpClient (400 for everything); run these with
+    // a real client against a real local server.
+    Future<T> realHttp<T>(Future<T> Function() body) => HttpOverrides.runZoned(body, createHttpClient: _RealHttp().createHttpClient);
+
+    test('an empty 206 chunk fails instead of looping forever', () async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        req.response.statusCode = 206;
+        req.response.contentLength = 0;
+        req.response.close();
+      });
+      final f = await out();
+      await expectLater(
+        realHttp(() => fetchToFile(Uri.parse('http://127.0.0.1:${server.port}/x'), f, 1000, null, (_) {})).timeout(const Duration(seconds: 5)),
+        throwsA(isA<HttpException>()),
+      );
+    });
+
+    test('progress never goes past 1 when contentLength lies', () async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        req.response.statusCode = 200;
+        req.response.add(List.filled(100, 7));
+        req.response.close();
+      });
+      final f = await out();
+      final seen = <double>[];
+      await realHttp(() => fetchToFile(Uri.parse('http://127.0.0.1:${server.port}/x'), f, 10, null, seen.add));
+      expect(seen, isNotEmpty);
+      expect(seen.every((v) => v >= 0 && v <= 1), isTrue);
+      expect(seen.last, 1.0);
+      expect(await f.length(), 100);
+    });
+  });
+}
