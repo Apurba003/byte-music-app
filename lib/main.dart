@@ -158,6 +158,14 @@ class _HomePageState extends State<HomePage> {
         SaavnApi.searchPlaylists(_query).catchError((_) => <BrowseItem>[]),
       ]);
       if (!mounted) return;
+      if ((results[0] as List).isEmpty &&
+          (results[1] as List).isEmpty &&
+          (results[2] as List).isEmpty &&
+          (results[3] as List).isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No results for "$_query". Try another search.')),
+        );
+      }
       setState(() {
         _results = results[0] as List<Song>;
         _albumResults = results[1] as List<BrowseItem>;
@@ -171,6 +179,11 @@ class _HomePageState extends State<HomePage> {
         _searching = false;
         _error = 'Search failed. Check your internet and retry.';
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Search failed. Check your internet and retry.'),
+        ),
+      );
     }
   }
 

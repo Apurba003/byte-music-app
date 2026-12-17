@@ -18,6 +18,10 @@ class Song {
   /// Local file path for downloaded / on-device songs (offline play).
   final String? localPath;
 
+  /// Direct stream URL (web API gives ready downloadUrl links).
+  /// Quality fallback swaps the _320/_160/_96 suffix.
+  final String? directUrl;
+
   const Song({
     required this.id,
     required this.title,
@@ -27,9 +31,10 @@ class Song {
     required this.durationSeconds,
     required this.encryptedUrl,
     this.localPath,
+    this.directUrl,
   });
 
-  Song copyWith({String? localPath}) => Song(
+  Song copyWith({String? localPath, String? directUrl}) => Song(
     id: id,
     title: title,
     artist: artist,
@@ -38,7 +43,11 @@ class Song {
     durationSeconds: durationSeconds,
     encryptedUrl: encryptedUrl,
     localPath: localPath ?? this.localPath,
+    directUrl: directUrl ?? this.directUrl,
   );
+
+  bool get hasStream =>
+      encryptedUrl.isNotEmpty || (directUrl?.isNotEmpty ?? false);
 
   static String cleanText(String? value) => _clean(value);
 
@@ -87,6 +96,7 @@ class Song {
     'durationSeconds': durationSeconds,
     'encryptedUrl': encryptedUrl,
     'localPath': localPath,
+    'directUrl': directUrl,
   };
 
   factory Song.fromJson(Map<String, dynamic> json) => Song(
@@ -98,6 +108,7 @@ class Song {
     durationSeconds: (json['durationSeconds'] as num?)?.toInt() ?? 0,
     encryptedUrl: (json['encryptedUrl'] as String?) ?? '',
     localPath: json['localPath'] as String?,
+    directUrl: json['directUrl'] as String?,
   );
 
   /// Decrypts the media URL and returns it at the requested quality.
@@ -106,6 +117,12 @@ class Song {
   /// using the well-known key `38346591`. The decrypted URL ends in
   /// `_96.mp4`; swapping the suffix gives 160/320 kbps variants.
   String streamUrl(int qualityKbps) {
+    if (directUrl != null && directUrl!.isNotEmpty) {
+      return directUrl!.replaceFirst(
+        RegExp(r'_(12|48|96|160|320)\.mp4'),
+        '_$qualityKbps.mp4',
+      );
+    }
     final decrypted = _desDecrypt(encryptedUrl);
     if (decrypted.isEmpty) return '';
     return decrypted.replaceFirst(
