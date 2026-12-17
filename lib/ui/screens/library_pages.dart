@@ -380,7 +380,7 @@ class LikedScreen extends StatelessWidget {
         final p = BytePalette.of(context);
         // Download-all state: already-downloaded songs are skipped by enqueue.
         final downloadable = items.where((it) => it.isPlayable && !it.isLocal).toList();
-        final downloaded = downloadable.where((it) => s.library.isDownloaded(it.id)).length;
+        final downloaded = downloadable.where((it) => s.library.isDownloaded(it.id) || s.downloads.task(it.id)?.state == DlState.done).length;
         final tasks = [for (final it in downloadable) s.downloads.task(it.id)].nonNulls.toList();
         final active = tasks.where((t) => t.state == DlState.queued || t.state == DlState.running).length;
         final failed = tasks.where((t) => t.state == DlState.failed && !s.library.isDownloaded(t.item.id)).length;
@@ -416,7 +416,7 @@ class LikedScreen extends StatelessWidget {
                           PillButton(
                             key: const ValueKey('liked-download-all'),
                             icon: Icons.download_rounded,
-                            label: 'Download',
+                            label: 'Download all',
                             onTap: downloadAll,
                           ),
                       ],
