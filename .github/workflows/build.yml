@@ -49,7 +49,7 @@ jobs:
           set -o pipefail
           flutter build apk --release --target-platform android-arm64 -v 2>&1 | tee build.log || {
             echo "::error::APK build failed, last log lines:"
-            tail -n 60 build.log | while IFS= read -r line; do echo "::error::$line"; done
+            grep -iE 'error|failed|exception|what went wrong|Could not|Unsupported|requires' build.log | head -n 8 | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
 
