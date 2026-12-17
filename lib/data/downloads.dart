@@ -11,6 +11,7 @@ import '../core/streams.dart';
 import 'library.dart';
 import 'settings.dart';
 import 'tags.dart';
+import 'web_download.dart';
 
 enum DlState { queued, running, done, failed }
 
@@ -35,7 +36,14 @@ class Downloads extends ChangeNotifier {
 
   Downloads(this.resolver, this.library, this.settings, this.net);
 
-  bool get supported => !kIsWeb;
+  /// Android/iOS save into Byte's library; the web hands each file to the
+  /// browser's own Downloads (2.0.1: Liked → Download all works on web too).
+  bool get supported => true;
+
+  /// Web only: direct audio link for a song (wired in main.dart to the
+  /// same resolver web playback uses).
+  static Future<Uri?> Function(Item it, AudioQuality q)? webUrlFor;
+  bool _webRunning = false;
   DlTask? task(String id) => tasks[id];
 
   Future<Directory> folder() async {
@@ -51,7 +59,6 @@ class Downloads extends ChangeNotifier {
   }
 
   void enqueue(Iterable<Item> items) {
-    if (!supported) return;
     for (final it in items) {
       if (!it.isPlayable || it.isLocal || library.isDownloaded(it.id)) continue;
       final t = tasks[it.id];
@@ -59,7 +66,43 @@ class Downloads extends ChangeNotifier {
       tasks[it.id] = DlTask(it);
     }
     notifyListeners();
-    _pump();
+    if (kIsWeb) {
+      unawaited(_pumpWeb());
+    } else {
+      _pump();
+    }
+  }
+
+  /// Web download-all: one file at a time through the browser, skipping
+  /// songs with no direct link instead of stopping the whole batch.
+  Future<void> _pumpWeb() async {
+    if (_webRunning) return;
+    _webRunning = true;
+    try {
+      while (true) {
+        final next = tasks.values.where((t) => t.state == DlState.queued).firstOrNull;
+        if (next == null) return;
+        next.state = DlState.running;
+        next.error = null;
+        notifyListeners();
+        try {
+          final url = await webUrlFor?.call(next.item, settings.downloadQuality).timeout(const Duration(seconds: 20));
+          if (url == null) throw StateError('No download link for this song');
+          final safe = '${next.item.artistLine} - ${next.item.title}'.replaceAll(RegExp(r'[\\/:*?"<>|\n\r]'), '_');
+          if (!triggerBrowserDownload(url, '$safe.m4a')) throw StateError('Browser refused the download');
+          next.state = DlState.done;
+          next.progress = 1;
+        } catch (e) {
+          next.state = DlState.failed;
+          next.error = '$e';
+        }
+        notifyListeners();
+        // Browsers throttle/block bursts of downloads; space them out.
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+      }
+    } finally {
+      _webRunning = false;
+    }
   }
 
   void _pump() {
@@ -85,7 +128,7 @@ class Downloads extends ChangeNotifier {
 
   /// New songs in downloaded playlists (after a sync or an edit).
   void refreshPlaylists() {
-    if (!supported || !settings.keepPlaylistsUpdated) return;
+    if (kIsWeb || !settings.keepPlaylistsUpdated) return;
     final ids = library.downloadedPlaylists;
     if (ids.isEmpty) return;
     final todo = <Item>[];
@@ -196,7 +239,11 @@ class Downloads extends ChangeNotifier {
     t.error = null;
     t.progress = 0;
     notifyListeners();
-    _pump();
+    if (kIsWeb) {
+      unawaited(_pumpWeb());
+    } else {
+      _pump();
+    }
   }
 
   int get totalBytes => library.downloads.fold(0, (a, r) => a + r.bytes);
