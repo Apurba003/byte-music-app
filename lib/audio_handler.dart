@@ -31,7 +31,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     });
     // Stall watchdog: if we are "playing" but stuck buffering at the same
     // position for too long, recover instead of hanging.
-    _watchdog = Timer.periodic(const Duration(seconds: 4), (_) {
+    Timer.periodic(const Duration(seconds: 4), (_) {
       final stuck =
           _player.playing &&
           _player.processingState == ProcessingState.buffering &&
@@ -75,7 +75,6 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Duration _lastKnownPosition = Duration.zero;
   Duration _watchdogPosition = Duration.zero;
   int _stuckTicks = 0;
-  Timer? _watchdog;
   Timer? _sleepTimer;
   final _random = Random();
 
@@ -290,6 +289,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } catch (_) {}
   }
 
+  @override
   Future<void> setSpeed(double speed) async {
     try {
       await _player.setSpeed(speed);
