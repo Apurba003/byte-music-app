@@ -32,7 +32,11 @@ class WebStreamFallback {
 
   /// id → quality name → link (one search fills every quality).
   final Map<String, Map<String, String>> _cache = {};
-  final Map<String, Future<Uri?>> _inflight = {};
+
+  /// One in-flight search per song, shared across qualities (2.0.4 QA:
+  /// a prefetch at one quality and a tap at another used to race two
+  /// whole search rounds for the same song).
+  final Map<String, Future<Map<String, String>?>> _inflight = {};
   Box? _box;
   bool _boxTried = false;
 
@@ -65,21 +69,41 @@ class WebStreamFallback {
     unawaited(urlFor(it, q).then((_) {}, onError: (_) {}));
   }
 
-  /// Direct audio URL for [it] at [q], or null when no confident match.
-  Future<Uri?> urlFor(Item it, AudioQuality q) {
-    final hit = _cache[it.id]?[q.name] ?? _cache[it.id]?.values.firstOrNull;
-    if (hit != null) return Future.value(Uri.parse(hit));
-    final key = '${it.id}|${q.name}';
-    return _inflight.putIfAbsent(key, () async {
-      try {
-        return await _resolve(it, q);
-      } finally {
-        _inflight.remove(key);
-      }
-    });
+  /// The link at [q], else the nearest quality at or above it, else the
+  /// best there is (2.0.4 QA: the fallback used to take the map's first
+  /// entry — the LOWEST quality — when the asked one was missing).
+  static String? pickLink(Map<String, String> links, AudioQuality q) {
+    for (var i = q.index; i < AudioQuality.values.length; i++) {
+      final hit = links[AudioQuality.values[i].name];
+      if (hit != null) return hit;
+    }
+    for (var i = q.index - 1; i >= 0; i--) {
+      final hit = links[AudioQuality.values[i].name];
+      if (hit != null) return hit;
+    }
+    return null;
   }
 
-  Future<Uri?> _resolve(Item it, AudioQuality q) async {
+  /// Direct audio URL for [it] at [q], or null when no confident match.
+  Future<Uri?> urlFor(Item it, AudioQuality q) async {
+    final cached = _cache[it.id];
+    if (cached != null) {
+      final hit = pickLink(cached, q);
+      if (hit != null) return Uri.parse(hit);
+    }
+    final links = await _inflight.putIfAbsent(it.id, () async {
+      try {
+        return await _resolve(it);
+      } finally {
+        _inflight.remove(it.id);
+      }
+    });
+    if (links == null) return null;
+    final hit = pickLink(links, q);
+    return hit == null ? null : Uri.parse(hit);
+  }
+
+  Future<Map<String, String>?> _resolve(Item it) async {
     // Persistent cache from an earlier session.
     final box = await _openBox();
     final saved = box?.get(it.id);
@@ -89,8 +113,7 @@ class WebStreamFallback {
         final links = (saved['links'] as Map?)?.map((k, v) => MapEntry('$k', '$v')) ?? {};
         if (links.isNotEmpty) {
           _remember(it.id, links);
-          final hit = links[q.name] ?? links.values.first;
-          return Uri.parse(hit);
+          return links;
         }
       }
     }
@@ -134,8 +157,7 @@ class WebStreamFallback {
     if (winner == null) return null; // failures retry next time (2.0.1)
     _remember(it.id, winner.links);
     unawaited(box?.put(it.id, {'ts': DateTime.now().millisecondsSinceEpoch, 'links': winner.links}) ?? Future.value());
-    final hit = winner.links[q.name] ?? winner.links.values.firstOrNull;
-    return hit == null ? null : Uri.parse(hit);
+    return winner.links;
   }
 
   void _remember(String id, Map<String, String> links) {
@@ -188,7 +210,7 @@ class WebStreamFallback {
   static Uri? pickMatch(Item it, List<Map> results, AudioQuality q) {
     final m = bestMatch(it, results);
     if (m == null) return null;
-    final hit = m.links[q.name] ?? m.links.values.lastOrNull;
+    final hit = pickLink(m.links, q);
     return hit == null ? null : Uri.tryParse(hit);
   }
 
