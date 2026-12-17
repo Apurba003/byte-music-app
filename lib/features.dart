@@ -510,13 +510,9 @@ class _LibraryPageState extends State<LibraryPage> {
 
   Future<void> _pickLocalFiles() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.audio,
-        allowMultiple: true,
-      );
-      if (result == null) return;
+      final files = await FilePicker.pickFiles(type: FileType.audio);
       final songs = <Song>[];
-      for (final file in result.files) {
+      for (final file in files) {
         if (file.path == null) continue;
         songs.add(
           Song(
