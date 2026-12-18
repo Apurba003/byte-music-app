@@ -179,6 +179,14 @@ class Services {
       ..addonLyrics = addons.lyrics
       ..localPath = ((it) => it.id.startsWith('local:') ? it.id.substring(6) : null);
     player.onPhoneSpeaker = () => route.info.onPhoneSpeaker;
+    // Smooth song change: next song's lyrics are fetched while this one
+    // plays (stream + artwork are already prefetched by the player), so
+    // Next shows words instantly instead of "Loading lyrics…".
+    player.current.addListener(() {
+      final order = player.queueModel.playOrder;
+      final at = player.queueModel.position;
+      if (at + 1 < order.length) lyrics.prefetch(order[at + 1]);
+    });
     player.externalSource = (it) async {
       if (it.isAddon) {
         final s = await addons.stream(it.id);
