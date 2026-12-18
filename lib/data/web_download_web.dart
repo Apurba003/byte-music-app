@@ -1,23 +1,39 @@
 // Byte © 2026 Apurba Laskar
-// Web: hand a song file to the browser as a normal download (anchor with
-// a download filename). The file is cross-origin, so the browser saves it
-// under its own name where it ignores the suggested one — either way the
-// song lands in the browser Downloads.
+// Web: download a song file through the browser. The stream is
+// cross-origin, where an anchor's `download` attribute is ignored (it
+// just opens a tab and Download All falsely reported success). Fetch
+// the bytes (the catalogue CDN sends CORS *), make a same-origin blob
+// URL, and click that — a real save with the right filename. Only
+// report success after the fetch actually landed.
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 
-bool triggerBrowserDownload(Uri url, String filename) {
+Future<bool> triggerBrowserDownload(Uri url, String filename) async {
   try {
+    final fetch = globalContext.getProperty<JSFunction>('fetch'.toJS);
+    final resp = await (fetch.callAsFunction(null, url.toString().toJS)
+            as JSPromise<JSObject>)
+        .toDart;
+    final ok = resp.getProperty<JSBoolean?>('ok'.toJS)?.toDart ?? false;
+    if (!ok) return false;
+    final blob = await resp.callMethod<JSPromise<JSObject>>('blob'.toJS).toDart;
+    final urlApi = globalContext.getProperty<JSObject>('URL'.toJS);
+    final objectUrl =
+        urlApi.callMethod<JSString>('createObjectURL'.toJS, blob).toDart;
     final doc = globalContext.getProperty<JSObject>('document'.toJS);
     final a = doc.callMethod<JSObject>('createElement'.toJS, 'a'.toJS);
-    a.setProperty('href'.toJS, url.toString().toJS);
+    a.setProperty('href'.toJS, objectUrl.toJS);
     a.setProperty('download'.toJS, filename.toJS);
     a.setProperty('rel'.toJS, 'noopener'.toJS);
-    a.setProperty('target'.toJS, '_blank'.toJS);
     final body = doc.getProperty<JSObject?>('body'.toJS);
     body?.callMethod<JSAny?>('appendChild'.toJS, a);
     a.callMethod<JSAny?>('click'.toJS);
     a.callMethod<JSAny?>('remove'.toJS);
+    Future<void>.delayed(const Duration(seconds: 30), () {
+      try {
+        urlApi.callMethod<JSAny?>('revokeObjectURL'.toJS, objectUrl.toJS);
+      } catch (_) {}
+    });
     return true;
   } catch (_) {
     return false;

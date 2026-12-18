@@ -89,7 +89,7 @@ class Downloads extends ChangeNotifier {
           final url = await webUrlFor?.call(next.item, settings.downloadQuality).timeout(const Duration(seconds: 20));
           if (url == null) throw StateError('No download link for this song');
           final safe = '${next.item.artistLine} - ${next.item.title}'.replaceAll(RegExp(r'[\\/:*?"<>|\n\r]'), '_');
-          if (!triggerBrowserDownload(url, '$safe.m4a')) throw StateError('Browser refused the download');
+          if (!await triggerBrowserDownload(url, '$safe.m4a')) throw StateError('Browser refused the download');
           next.state = DlState.done;
           next.progress = 1;
         } catch (e) {
