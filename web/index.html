@@ -75,6 +75,7 @@
             el.preload = 'auto';
             el.style.display = 'none';
             (document.body || document.documentElement).appendChild(el);
+            if (window.__byteMediaSession) window.__byteMediaSession.watch(el);
           } catch (e) {}
         }
         return el;
@@ -82,8 +83,34 @@
     })();
     window.__byteMediaSession = (function () {
       var installed = false;
+      var queue = []; // actions Dart has not consumed yet (drain())
+      var lastMeta = null;
       function act(name, seek) {
-        try { if (window.__byteMediaAction) window.__byteMediaAction(name, seek == null ? null : seek); } catch (e) {}
+        var entry = [name, seek == null ? null : seek];
+        queue.push(entry);
+        if (queue.length > 32) queue.shift();
+        // Fast path: Dart callback right now. Only drop the queued copy
+        // when the callback exists AND does not throw; otherwise the
+        // handler tick drains it later — a lock tap is never lost.
+        try {
+          if (window.__byteMediaAction) {
+            window.__byteMediaAction(name, entry[1]);
+            var i = queue.indexOf(entry);
+            if (i >= 0) queue.splice(i, 1);
+          }
+        } catch (e) { /* stays queued for drain() */ }
+      }
+      // The audio element iOS is actually playing: the one not paused,
+      // else the one with a source and the furthest position.
+      function activeAudio() {
+        var els = document.querySelectorAll('audio');
+        var best = null;
+        for (var i = 0; i < els.length; i++) {
+          var el = els[i];
+          if (!el.paused && !el.ended) return el;
+          if (el.currentSrc && (!best || el.currentTime > best.currentTime)) best = el;
+        }
+        return best;
       }
       function handler(name) {
         return function (details) {
@@ -92,6 +119,22 @@
             if (typeof details.seekTime === 'number') seek = details.seekTime;
             else if (typeof details.seekOffset === 'number') seek = (name === 'seekbackward' ? -1 : 1) * details.seekOffset;
           }
+          // Act on the element synchronously, inside the lock-screen
+          // tap: iOS trusts this; waiting for Dart round-trips is what
+          // left pause/play dead on the lock screen (Apu, 18 Dec).
+          // Dart still receives the action and syncs queue/state.
+          try {
+            var el = activeAudio();
+            if (el && name === 'pause') el.pause();
+            else if (el && name === 'play') { var pr = el.play(); if (pr && pr.catch) pr.catch(function () {}); }
+            else if (el && name === 'seekto' && seek != null) el.currentTime = seek;
+            else if (el && (name === 'seekforward' || name === 'seekbackward')) el.currentTime = Math.max(0, el.currentTime + (seek || 0));
+          } catch (e) {}
+          try {
+            if ('mediaSession' in navigator && (name === 'play' || name === 'pause')) {
+              navigator.mediaSession.playbackState = name === 'play' ? 'playing' : 'paused';
+            }
+          } catch (e) {}
           act(name, seek);
         };
       }
@@ -104,7 +147,25 @@
           try { ms.setActionHandler(a, handler(a)); } catch (e) {}
         });
       }
-      return {
+      // Keep lock state synced to the real element, whoever paused it
+      // (lock tap, in-app, system interruption): play/pause/ended
+      // events on any Byte audio element re-assert playbackState.
+      function watchElement(el) {
+        if (!el || el.__byteWatched) return;
+        el.__byteWatched = true;
+        ['play', 'playing', 'pause', 'ended'].forEach(function (ev) {
+          el.addEventListener(ev, function () {
+            try {
+              if ('mediaSession' in navigator) {
+                navigator.mediaSession.playbackState =
+                  (!el.paused && !el.ended) ? 'playing' : 'paused';
+              }
+            } catch (e) {}
+            if (ev === 'ended') act('ended', null);
+          });
+        });
+      }
+      var api = {
         install: function () {
           registerHandlers();
           if (installed) return;
@@ -112,20 +173,33 @@
           document.addEventListener('visibilitychange', function () { act(document.hidden ? 'hidden' : 'visible'); });
           window.addEventListener('pageshow', function () { act('visible'); });
         },
+        drain: function () {
+          var out = queue;
+          queue = [];
+          return out;
+        },
+        watch: watchElement,
         update: function (title, artist, album, artwork, playing, position, duration, rate) {
           if (!('mediaSession' in navigator)) return;
           // Re-register on every push: nothing else may own these.
           registerHandlers();
           var ms = navigator.mediaSession;
-          try {
-            ms.metadata = new MediaMetadata({
-              title: title || 'Byte', artist: artist || '', album: album || '',
-              artwork: artwork ? [
-                { src: artwork, sizes: '96x96' }, { src: artwork, sizes: '192x192' },
-                { src: artwork, sizes: '384x384' }, { src: artwork, sizes: '512x512' }
-              ] : []
-            });
-          } catch (e) {}
+          // Metadata before state: iOS binds the session to the song
+          // it was told about first; only rewrite when it changed so
+          // position pushes don't churn the lock screen.
+          var key = (title || '') + '|' + (artist || '') + '|' + (artwork || '');
+          if (key !== lastMeta) {
+            lastMeta = key;
+            try {
+              ms.metadata = new MediaMetadata({
+                title: title || 'Byte', artist: artist || '', album: album || '',
+                artwork: artwork ? [
+                  { src: artwork, sizes: '96x96' }, { src: artwork, sizes: '192x192' },
+                  { src: artwork, sizes: '384x384' }, { src: artwork, sizes: '512x512' }
+                ] : []
+              });
+            } catch (e) {}
+          }
           try { ms.playbackState = playing ? 'playing' : 'paused'; } catch (e) {}
           if (duration > 0 && isFinite(duration)) {
             var pos = Math.min(Math.max(0, position || 0), duration);
@@ -137,6 +211,14 @@
           }
         }
       };
+      // Register handlers IMMEDIATELY on page load, before Flutter/Dart
+      // boots: iOS only honours handlers that exist when playback
+      // starts, and Dart install timing raced the first tap.
+      registerHandlers();
+      document.addEventListener('visibilitychange', function () { act(document.hidden ? 'hidden' : 'visible'); });
+      window.addEventListener('pageshow', function () { act('visible'); });
+      installed = true;
+      return api;
     })();
   </script>
   <script>
