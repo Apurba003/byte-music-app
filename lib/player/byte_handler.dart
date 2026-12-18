@@ -1105,6 +1105,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     await _cur.setSpeed(s);
     await _idle.setSpeed(s);
     clock.set(_cur.position.inMilliseconds, speed: s);
+    // just_audio fires its playback event BEFORE updating speed, so a
+    // broadcast from that event still carries the old speed; while paused
+    // nothing else broadcasts, leaving the lock-screen bar at the old rate
+    // (Windows CI). Publish the final state ourselves.
+    _broadcast(_cur);
   }
 
   Future<void> applySkipSilence() async {
