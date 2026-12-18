@@ -106,8 +106,12 @@ class TransitionPlan {
       'gains ${outGain.toStringAsFixed(2)}/${inGain.toStringAsFixed(2)}${beatMatched ? ', beat-matched' : ''}${bassSwap ? ', bass swap' : ''}${outFadesItself ? ', out fades itself' : ''})';
 }
 
-/// Volume that brings a song to about -14 LUFS; only turns loud songs down.
-double loudnessGain(double loudnessDb, {double target = -14}) => pow(10, (target - loudnessDb) / 20).toDouble().clamp(0.3, 1.0);
+/// Volume that brings a song to about -17 LUFS. The 3 dB below the old
+/// -14 target is headroom: a quiet song (-20 LUFS) is boosted to full
+/// volume instead of staying quiet, while reference/loud songs sit lower
+/// by the same amount, so every song lands at one level and no deck is
+/// ever asked for volume > 1.
+double loudnessGain(double loudnessDb, {double target = -17}) => pow(10, (target - loudnessDb) / 20).toDouble().clamp(0.21, 1.0);
 
 /// [b] moved by an octave if that brings it closer to [a] (98 vs 196 bpm).
 double nearestOctave(double a, double b) {
