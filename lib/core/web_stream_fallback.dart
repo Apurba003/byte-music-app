@@ -84,6 +84,17 @@ class WebStreamFallback {
     return null;
   }
 
+  /// Drops a cached link that failed to play (dead/expired/wrong song),
+  /// so the next try searches fresh instead of retrying the same dead
+  /// link for 3 days (Apu 18 Dec: kuch song play hi nahi ho raha tha).
+  Future<void> invalidate(String id) async {
+    _cache.remove(id);
+    try {
+      final box = await _openBox();
+      await box?.delete(id);
+    } catch (_) {}
+  }
+
   /// Direct audio URL for [it] at [q], or null when no confident match.
   Future<Uri?> urlFor(Item it, AudioQuality q) async {
     final cached = _cache[it.id];
@@ -118,19 +129,44 @@ class WebStreamFallback {
       }
     }
 
-    final cleanTitle = it.title
-        .replaceAll(RegExp(r'\(from [^)]*\)', caseSensitive: false), '')
-        .replaceAll(RegExp(r'\b(feat|ft)\.?\b.*', caseSensitive: false), '')
-        .trim();
-    final queries = <String>{
-      [it.title, if (it.artistLine.isNotEmpty) it.artistLine].join(' '),
-      if (cleanTitle.isNotEmpty && it.artistLine.isNotEmpty) '$cleanTitle ${it.artistLine.split(',').first}',
-      if (cleanTitle.isNotEmpty) cleanTitle,
+    final clean = cleanTitle(it.title);
+    final artists = cleanArtists(it);
+    final firstArtist = artists.isEmpty ? '' : artists.first;
+    final album = (it.album ?? '').trim();
+    // Live catalogue tests (18 Dec, 90 songs): extra words poison the
+    // search — "Shayad Love Aaj Kal" and "Lean On Major Lazer" returned
+    // nothing/wrong at limit 5-10, while the clean title alone found the
+    // song. Channel names as "artist" (T-Series, Sony Music India) poison
+    // it too. So: clean title first, clean title + real artist, album.
+    final round1 = <String>{
+      if (clean.isNotEmpty && firstArtist.isNotEmpty) '$clean $firstArtist',
+      if (clean.isNotEmpty) clean,
+      if (clean.isNotEmpty && album.isNotEmpty) '$clean $album',
     }.toList();
+    var winner = await _race(it, round1);
+    if (winner == null) {
+      // Second round, broader: first words of the title, artist + album,
+      // and the raw title (some catalogue entries keep the messy name).
+      final words = clean.split(' ').where((w) => w.isNotEmpty).toList();
+      final round2 = <String>{
+        if (words.length > 2) words.take(3).join(' '),
+        if (firstArtist.isNotEmpty && album.isNotEmpty) '$firstArtist $album',
+        it.title.trim(),
+        if (clean.isNotEmpty && artists.length > 1) '$clean ${artists[1]}',
+      }.difference(round1.toSet()).toList();
+      if (round2.isNotEmpty) winner = await _race(it, round2);
+    }
+    if (winner == null) return null; // failures retry next time (2.0.1)
+    _remember(it.id, winner.links);
+    unawaited(box?.put(it.id, {'ts': DateTime.now().millisecondsSinceEpoch, 'links': winner.links}) ?? Future.value());
+    return winner.links;
+  }
 
-    // Race every variant at once. A strong match (score ≥ 80) is accepted
-    // the moment it lands; a weaker one waits a short grace period for a
-    // better-scoring answer so speed never picks the wrong version.
+  /// Races query variants in parallel. A strong match (score ≥ 80) wins
+  /// the moment it lands; a weaker one waits a short grace period for a
+  /// better answer so speed never picks the wrong version.
+  Future<({int score, Map<String, String> links})?> _race(Item it, List<String> queries) async {
+    if (queries.isEmpty) return null;
     final done = Completer<({int score, Map<String, String> links})?>();
     var pending = queries.length;
     ({int score, Map<String, String> links})? best;
@@ -153,11 +189,55 @@ class WebStreamFallback {
         }
       }));
     }
-    final winner = await done.future;
-    if (winner == null) return null; // failures retry next time (2.0.1)
-    _remember(it.id, winner.links);
-    unawaited(box?.put(it.id, {'ts': DateTime.now().millisecondsSinceEpoch, 'links': winner.links}) ?? Future.value());
-    return winner.links;
+    // Hard ceiling: never sit silent/stuck on a hung catalogue.
+    return done.future.timeout(const Duration(seconds: 7), onTimeout: () => best);
+  }
+
+  /// YouTube titles are messy: "Bekhayali (Full Song) Kabir Singh |
+  /// Shahid Kapoor | Sachet Tandon", "Song - Artist (Official Video)".
+  /// Strip bracketed bits, pipe segments after the first, feat. tails and
+  /// video-speak so the catalogue sees the song's real name.
+  static String cleanTitle(String raw) {
+    var t = raw
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'\([^)]*\)'), ' ');
+    if (t.contains('|')) t = t.split('|').first;
+    t = t
+        .replaceAll(RegExp(r'\b(feat|ft)\.?\b.*', caseSensitive: false), '')
+        .replaceAll(
+          RegExp(
+            r'\b(official|full song|full video|music video|video song|lyrical|lyrics|audio song|visualizer|hd|4k|8k|with lyrics|jukebox|non stop|nonstop)\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'^[\s\-–—:]+|[\s\-–—:]+$'), '')
+        .trim();
+    return t.isEmpty ? raw.trim() : t;
+  }
+
+  /// Real artists only: drop channel/label names and "- Topic" suffixes,
+  /// which poison catalogue search when used as the artist.
+  static List<String> cleanArtists(Item it) {
+    const channels = {
+      't series', 'tseries', 'zee music company', 'zee music', 'sony music india',
+      'sony music', 'saregama', 'saregama music', 'tips official', 'tips music',
+      'venus', 'yrf', 'yash raj films', 'eros now', 'eros now music', 'gaana',
+      'jiosaavn', 'wynk music', 'hungama', 'speed records', 'desi music factory',
+      'white hill music', 'times music', 'universal music india', 'warner music india',
+      'aditya music', 'lahari music', 'think music', 'think music india',
+    };
+    final out = <String>[];
+    for (final a in it.artists) {
+      var name = a.name.replaceAll(RegExp(r'\s*-\s*Topic$', caseSensitive: false), '').trim();
+      if (name.isEmpty) continue;
+      if (channels.contains(_norm(name))) continue;
+      if (!out.contains(name)) out.add(name);
+    }
+    return out;
   }
 
   void _remember(String id, Map<String, String> links) {
@@ -168,7 +248,10 @@ class WebStreamFallback {
   Future<({int score, Map<String, String> links})?> _search(Item it, String query) async {
     try {
       final res = await _c
-          .get(Uri.parse(_base).replace(queryParameters: {'query': query, 'limit': '10'}))
+          // limit 20: the right version often sits below covers/remixes
+          // (live test: Lean On original was result #1 of 20 for the clean
+          // title, absent from the poisoned query's top 5).
+          .get(Uri.parse(_base).replace(queryParameters: {'query': query, 'limit': '20'}))
           .timeout(const Duration(seconds: 5));
       if (res.statusCode != 200) return null;
       final data = (jsonDecode(res.body) as Map)['data'] as Map?;
@@ -214,14 +297,22 @@ class WebStreamFallback {
     return hit == null ? null : Uri.tryParse(hit);
   }
 
-  /// 0-100: title words dominate, artist and duration confirm.
+  /// 0-100: clean-title match dominates, artist/album/duration confirm,
+  /// cover/remix/live versions are penalised unless asked for. Live
+  /// failures this fixes: "Señorita" (accent) matched the Hindi Senorita,
+  /// Pasoori's only catalogue entries are covers (exact title, wrong
+  /// artist, duration off) and scored 35 = silence, messy YouTube titles
+  /// scored near 0 against the clean catalogue name.
   static int matchScore(Item it, Map r) {
-    final title = _norm('${r['name'] ?? ''}');
-    final wantTitle = _norm(it.title);
+    final rawTitle = '${r['name'] ?? ''}';
+    final title = _norm(cleanTitle(rawTitle));
+    final wantTitle = _norm(cleanTitle(it.title));
     if (title.isEmpty || wantTitle.isEmpty) return 0;
     var score = 0;
+    var exactTitle = false;
     if (title == wantTitle) {
       score += 60;
+      exactTitle = true;
     } else if (title.contains(wantTitle) || wantTitle.contains(title)) {
       score += 50;
     } else {
@@ -231,28 +322,65 @@ class WebStreamFallback {
       score += (50 * common / a.length).round();
     }
     final artists = _norm('${r['primaryArtists'] ?? ''}');
-    final wantArtists = it.artists.map((a) => _norm(a.name)).where((a) => a.isNotEmpty);
-    if (wantArtists.any((a) => artists.contains(a) || a.split(' ').any((w) => w.length > 2 && artists.contains(w)))) score += 25;
+    final wantArtists = cleanArtists(it).map(_norm).where((a) => a.isNotEmpty).toList();
+    final artistHit = wantArtists.any(
+      (a) => artists.contains(a) || a.split(' ').any((w) => w.length > 2 && artists.contains(w)),
+    );
+    if (artistHit) score += 25;
+    final albumName = r['album'] is Map ? '${(r['album'] as Map)['name'] ?? ''}' : '${r['album'] ?? ''}';
+    final wantAlbum = _norm(cleanTitle(it.album ?? ''));
+    if (wantAlbum.isNotEmpty && _norm(cleanTitle(albumName)).contains(wantAlbum)) score += 10;
     final dur = int.tryParse('${r['duration'] ?? ''}');
+    var durDiff = 9999;
     if (dur != null && it.durationSec != null) {
-      final diff = (dur - it.durationSec!).abs();
-      if (diff <= 3) {
+      durDiff = (dur - it.durationSec!).abs();
+      if (durDiff <= 3) {
         score += 15;
-      } else if (diff <= 10) {
+      } else if (durDiff <= 10) {
         score += 8;
-      } else if (diff > 45) {
-        score -= 25;
+      } else if (durDiff > 60) {
+        score -= 20;
+      } else if (durDiff > 45) {
+        score -= 12;
       }
+    }
+    // Version penalty: a cover/karaoke/remix/live/lofi entry is not the
+    // song unless the listener asked for that version by name.
+    final versionWords = ['cover', 'karaoke', 'remix', 'reprise', 'unplugged', 'lofi', 'slowed', 'reverb', 'instrumental', 'originally performed', 'live'];
+    final candNorm = _norm(rawTitle);
+    final wantNorm = _norm(it.title);
+    for (final v in versionWords) {
+      if (candNorm.contains(v) && !wantNorm.contains(v)) {
+        score -= 18;
+        break;
+      }
+    }
+    // Exact title but a different artist is still better than silence
+    // when nothing else exists (Pasoori): floor it at the acceptance
+    // bar unless the duration is wildly off, which means another song
+    // with the same name (Hindi Senorita vs Shawn Mendes, 38 s off —
+    // that one also has the real entry in the same result list, which
+    // outscores it, so the floor only ever wins when alone).
+    if (exactTitle && !artistHit && wantArtists.isNotEmpty && durDiff <= 60 && score < 60) {
+      score = 60;
     }
     return score;
   }
 
-  static String _norm(String s) => s
-      .toLowerCase()
-      .replaceAll('&quot;', '"')
-      .replaceAll('&amp;', '&')
-      .replaceAll(RegExp(r'\(from [^)]*\)'), ' ')
-      .replaceAll(RegExp(r'[^a-z0-9 ]'), ' ')
-      .replaceAll(RegExp(r'\s+'), ' ')
-      .trim();
+  static String _norm(String s) {
+    var t = s
+        .toLowerCase()
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll(RegExp(r'\(from [^)]*\)'), ' ');
+    // Fold accents so Señorita == Senorita, MØ == MO.
+    const fold = {
+      'à': 'a', 'á': 'a', 'â': 'a', 'ä': 'a', 'ã': 'a', 'å': 'a', 'æ': 'ae',
+      'è': 'e', 'é': 'e', 'ê': 'e', 'ë': 'e', 'ì': 'i', 'í': 'i', 'î': 'i', 'ï': 'i',
+      'ò': 'o', 'ó': 'o', 'ô': 'o', 'ö': 'o', 'õ': 'o', 'ø': 'o', 'œ': 'oe',
+      'ù': 'u', 'ú': 'u', 'û': 'u', 'ü': 'u', 'ý': 'y', 'ÿ': 'y', 'ñ': 'n', 'ç': 'c', 'ß': 'ss',
+    };
+    fold.forEach((k, v) => t = t.replaceAll(k, v));
+    return t.replaceAll(RegExp(r'[^a-z0-9 ]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  }
 }
