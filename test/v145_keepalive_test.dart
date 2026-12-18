@@ -317,6 +317,17 @@ void main() {
       expect(r.from, 'Liked songs');
     });
 
+    test('web tab/PWA closing (hidden/pagehide): song, spot and queue saved at once for reopen', () async {
+      await p.playItems([s('closeaaaaa1'), s('closeaaaaa2')], from: 'Liked songs');
+      await until(() => sounding() == 'closeaaaaa1');
+      await p.seek(const Duration(seconds: 37));
+      p.handleMediaAction('hidden'); // visibilitychange hidden + pagehide
+      await until(() => (ResumePoint.decode(sv.library.get(ByteAudioHandler.resumeKey))?.positionMs ?? 0) >= 37000, why: 'saved on hidden');
+      final r = ResumePoint.decode(sv.library.get(ByteAudioHandler.resumeKey))!;
+      expect(r.item.id, 'closeaaaaa1');
+      expect(r.items.map((i) => i.id), ['closeaaaaa1', 'closeaaaaa2']);
+    });
+
     test('Byte opened again after being closed: last song back, paused at its spot, on the lock screen; Play resumes there', () async {
       await sv.library.put(
         ByteAudioHandler.resumeKey,
