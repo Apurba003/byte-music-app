@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -86,7 +87,8 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   }
 
   /// Taps on the media notification / lock-screen player (tests swap it).
-  static Stream<bool> Function() notificationTaps = () => AudioService.notificationClicked;
+  static Stream<bool> Function() notificationTaps =
+      () => kIsWeb ? const Stream<bool>.empty() : AudioService.notificationClicked;
   StreamSubscription<bool>? _notifTaps;
 
   /// The media notification was tapped: show the Now Playing screen (once).
