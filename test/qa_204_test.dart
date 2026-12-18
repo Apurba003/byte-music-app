@@ -50,6 +50,16 @@ void main() {
       }),
     );
     p = sv.player;
+    // Shuffle/repeat persist in the shared Hive dir across tests in this
+    // file: the shuffle test's playItems(shuffle: true) remembered
+    // shuffle=true, so every later test's handler inherited it and its
+    // queue order was randomised — hidden auto-advance went A->C (not
+    // A->B) about half the time, the Windows CI flake. Start each test
+    // from a known queue mode.
+    await sv.library.put('shuffle', false);
+    await sv.library.put('repeat', 0);
+    p.queueModel.setShuffle(false);
+    p.queueModel.repeat = q.RepeatMode.off;
     sv.settings.autoplay = false;
     sv.settings.normalizeVolume = false;
     sv.settings.verifyStreams = false;
