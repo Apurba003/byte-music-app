@@ -419,6 +419,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     });
   }
 
+  /// Deck commands with a ceiling: a backend that never confirms
+  /// (disposed deck, slow Windows mpv, web) must not hang Pause/Play/
+  /// Stop — or the lock-screen controls — forever.
+  Future<void> _deckCmd(Future<void> f) => f.timeout(const Duration(seconds: 2), onTimeout: () {});
+
   /// Pause during the gap: the next song stays, but doesn't start.
   bool _holdGap() {
     if (!inGap) return false;
@@ -981,12 +986,12 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final fade = pauseFadeMs();
     if (fade > 0 && _cur.playing) {
       await duck(0, ms: fade);
-      await _cur.pause();
+      await _deckCmd(_cur.pause());
       _duck = 1;
       _applyVolumes();
       return;
     }
-    await _cur.pause();
+    await _deckCmd(_cur.pause());
   }
 
   @override
@@ -1001,8 +1006,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _restoredAt = null;
     _clearGap();
     _cancelFade(finishIncoming: false);
-    await _cur.stop();
-    await _idle.stop();
+    // A backend that never reports idle (slow Windows mpv, web) must not
+    // hang Stop — or the lock-screen controls — forever.
+    await _deckCmd(_cur.stop());
+    await _deckCmd(_idle.stop());
     _preparedOnIdle = null;
     await super.stop();
   }
@@ -1463,20 +1470,25 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // 2.0.3: while a tapped song loads, the deck still holds the old one;
     // its state must not move the new song's clock (fake progress in the
     // video: 0:27→0:32 under "Loading stream…") or end the new track.
-    if (p == _cur && _deckToken == _loadToken && s.processingState == ProcessingState.ready) _deckReady = true;
-    if (loading.value || !_deckIsCurrent) return;
-    if (p == _cur) {
-      if (s.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
-      clock.set(p.position.inMilliseconds, playing: s.playing && s.processingState == ProcessingState.ready, speed: p.speed);
-      if (s.processingState == ProcessingState.completed && !_fading) {
-        final it = current.value;
-        if (it != null && _endedEarly(p)) {
-          _handleLoadError(it, StateError('the stream ended early'), _resumeAt(it, p.position));
-        } else {
-          _onTrackEnded();
-        }
+    // The deck token is the guard for that: it only matches once the deck
+    // holds the current song. _deckReady must NOT gate completion — on
+    // web/Windows the ready event can be coalesced (buffering → completed,
+    // or the app backgrounded on the lock screen), and gating on it left
+    // playback stopped at the end of a song instead of auto-advancing.
+    if (p != _cur || _deckToken != _loadToken) return;
+    if (s.processingState == ProcessingState.ready || s.playing) _deckReady = true;
+    if (s.processingState == ProcessingState.completed && !_fading && !loading.value) {
+      final it = current.value;
+      if (it != null && _endedEarly(p)) {
+        _handleLoadError(it, StateError('the stream ended early'), _resumeAt(it, p.position));
+      } else {
+        _onTrackEnded();
       }
+      return;
     }
+    if (loading.value || !_deckIsCurrent) return;
+    if (s.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
+    clock.set(p.position.inMilliseconds, playing: s.playing && s.processingState == ProcessingState.ready, speed: p.speed);
   }
 
   /// The next two songs' covers, fetched while this one plays (list size and
@@ -1629,9 +1641,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   bool _ending = false;
+  int _endedToken = -1; // load token whose end was already handled (tick backup must not re-fire at queue end)
   Future<void> _onTrackEnded() async {
     if (_ending) return;
     _ending = true;
+    _endedToken = _loadToken;
     try {
       if (sleep.value.$1 == SleepMode.endOfTrack) {
         sleep.value = (SleepMode.off, null);
@@ -1681,6 +1695,20 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (!loading.value && _deckIsCurrent && p.playing && p.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
     if (!loading.value && _deckIsCurrent && p.playing) clock.set(p.position.inMilliseconds, playing: p.processingState == ProcessingState.ready, speed: p.speed);
     _watchdog(p);
+    // Gap timer throttled in background/lock screen: tick starts it late rather than never.
+    if (inGap && gapEndsAt != null && DateTime.now().isAfter(gapEndsAt!)) _gapElapsed();
+    // Backup auto-advance: if the completion event was missed/coalesced
+    // (background/lock screen, web, Windows), the tick still moves on.
+    // _ending/_fading/inGap guards inside keep it to exactly one advance.
+    if (!loading.value && !_fading && !_ending && !inGap && _endedToken != _loadToken && _deckToken == _loadToken && p.processingState == ProcessingState.completed && current.value != null) {
+      final it = current.value!;
+      if (_endedEarly(p)) {
+        unawaited(_handleLoadError(it, StateError('the stream ended early'), _resumeAt(it, p.position)));
+      } else {
+        unawaited(_onTrackEnded());
+      }
+      return;
+    }
     _sleepTick();
     _easeTick();
     topUpRadio(); // 1.4.5: similar songs ahead from the song's start
