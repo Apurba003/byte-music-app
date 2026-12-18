@@ -13,12 +13,19 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'helpers.dart';
 
-Item s(String id, {int sec = 200}) => Item(kind: ItemKind.song, id: id, title: 'Song $id', artists: const [ArtistRef('A')], durationSec: sec);
+Item s(String id, {int sec = 200}) => Item(
+  kind: ItemKind.song,
+  id: id,
+  title: 'Song $id',
+  artists: const [ArtistRef('A')],
+  durationSec: sec,
+);
 
 // Intentional: super creates the real client, bypassing flutter_test's mock.
 class _RealHttp extends HttpOverrides {
   @override
-  HttpClient createHttpClient(SecurityContext? context) => super.createHttpClient(context);
+  HttpClient createHttpClient(SecurityContext? context) =>
+      super.createHttpClient(context);
 }
 
 /// 2.0.4 QA: song-change races (latest tap wins, old audio stops, clock
@@ -47,7 +54,9 @@ void main() {
     sv.settings.normalizeVolume = false;
     sv.settings.verifyStreams = false;
     sv.settings.crossfadeSeconds = 0;
-    fakeAudio.durationFor = (uri) => uri.contains('qaBBBBBBBB2') ? const Duration(seconds: 180) : const Duration(seconds: 200);
+    fakeAudio.durationFor = (uri) => uri.contains('qaBBBBBBBB2')
+        ? const Duration(seconds: 180)
+        : const Duration(seconds: 200);
   });
   tearDown(() async {
     for (final g in gates.values) {
@@ -65,7 +74,9 @@ void main() {
   }
 
   bool anyPlaying() => fakeAudio.players.values.any((x) => x.playing);
-  bool playingId(String id) => fakeAudio.players.values.any((x) => x.playing && (x.uri?.contains('/$id/') ?? false));
+  bool playingId(String id) => fakeAudio.players.values.any(
+    (x) => x.playing && (x.uri?.contains('/$id/') ?? false),
+  );
 
   test('tap a slow song: old stops at once, clock/position/duration are the new song\'s and frozen, pause during fetch holds it', () async {
     await p.playItems([s('qaAAAAAAAA1')]);
@@ -78,13 +89,32 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 150));
     expect(p.current.value!.id, 'qaBBBBBBBB2');
     expect(p.loading.value, isTrue);
-    expect(anyPlaying(), isFalse, reason: 'old song stops the moment another is tapped');
+    expect(
+      anyPlaying(),
+      isFalse,
+      reason: 'old song stops the moment another is tapped',
+    );
     expect(p.clock.nowMs, lessThan(1000));
     expect(p.position, lessThan(const Duration(seconds: 1)));
-    expect(p.duration, const Duration(seconds: 180), reason: 'not the old deck\'s 200 s');
-    expect(p.playbackState.value.playing, isTrue, reason: 'intent: it will play');
-    expect(p.playbackState.value.updatePosition, lessThan(const Duration(seconds: 1)));
-    expect(p.playbackState.value.speed, 0, reason: 'no fake progress on the lock screen');
+    expect(
+      p.duration,
+      const Duration(seconds: 180),
+      reason: 'not the old deck\'s 200 s',
+    );
+    expect(
+      p.playbackState.value.playing,
+      isTrue,
+      reason: 'intent: it will play',
+    );
+    expect(
+      p.playbackState.value.updatePosition,
+      lessThan(const Duration(seconds: 1)),
+    );
+    expect(
+      p.playbackState.value.speed,
+      0,
+      reason: 'no fake progress on the lock screen',
+    );
     await Future<void>.delayed(const Duration(milliseconds: 300));
     expect(p.clock.nowMs, lessThan(1000), reason: 'clock frozen during load');
 
@@ -109,25 +139,28 @@ void main() {
     await until(() => playingId('qaBBBBBBBB2'));
   });
 
-  test('latest tap wins: a slower earlier tap never replaces the newer song', () async {
-    await p.playItems([s('qaAAAAAAAA1')]);
-    gates['qaBBBBBBBB2'] = Completer<void>();
-    gates['qaCCCCCCCC3'] = Completer<void>();
-    final tapB = p.playItems([s('qaBBBBBBBB2', sec: 180)]);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    final tapC = p.playItems([s('qaCCCCCCCC3')]);
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-    expect(p.current.value!.id, 'qaCCCCCCCC3');
-    gates['qaCCCCCCCC3']!.complete();
-    await tapC;
-    await until(() => playingId('qaCCCCCCCC3'));
-    gates['qaBBBBBBBB2']!.complete();
-    await tapB;
-    await Future<void>.delayed(const Duration(milliseconds: 150));
-    expect(p.current.value!.id, 'qaCCCCCCCC3');
-    expect(playingId('qaCCCCCCCC3'), isTrue);
-    expect(p.loading.value, isFalse);
-  });
+  test(
+    'latest tap wins: a slower earlier tap never replaces the newer song',
+    () async {
+      await p.playItems([s('qaAAAAAAAA1')]);
+      gates['qaBBBBBBBB2'] = Completer<void>();
+      gates['qaCCCCCCCC3'] = Completer<void>();
+      final tapB = p.playItems([s('qaBBBBBBBB2', sec: 180)]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final tapC = p.playItems([s('qaCCCCCCCC3')]);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(p.current.value!.id, 'qaCCCCCCCC3');
+      gates['qaCCCCCCCC3']!.complete();
+      await tapC;
+      await until(() => playingId('qaCCCCCCCC3'));
+      gates['qaBBBBBBBB2']!.complete();
+      await tapB;
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(p.current.value!.id, 'qaCCCCCCCC3');
+      expect(playingId('qaCCCCCCCC3'), isTrue);
+      expect(p.loading.value, isFalse);
+    },
+  );
 
   test('stop during the fetch: loading clears and nothing starts when the answer lands', () async {
     await p.playItems([s('qaAAAAAAAA1')]);
@@ -136,7 +169,11 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 150));
     expect(p.loading.value, isTrue);
     await p.stop();
-    expect(p.loading.value, isFalse, reason: 'not stuck on "loading" after Stop');
+    expect(
+      p.loading.value,
+      isFalse,
+      reason: 'not stuck on "loading" after Stop',
+    );
     gates['qaBBBBBBBB2']!.complete();
     await tap;
     await Future<void>.delayed(const Duration(milliseconds: 150));
@@ -159,7 +196,10 @@ void main() {
 
     // flutter_test mocks HttpClient (400 for everything); run these with
     // a real client against a real local server.
-    Future<T> realHttp<T>(Future<T> Function() body) => HttpOverrides.runZoned(body, createHttpClient: _RealHttp().createHttpClient);
+    Future<T> realHttp<T>(Future<T> Function() body) => HttpOverrides.runZoned(
+      body,
+      createHttpClient: _RealHttp().createHttpClient,
+    );
 
     test('an empty 206 chunk fails instead of looping forever', () async {
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -170,7 +210,15 @@ void main() {
       });
       final f = await out();
       await expectLater(
-        realHttp(() => fetchToFile(Uri.parse('http://127.0.0.1:${server.port}/x'), f, 1000, null, (_) {})).timeout(const Duration(seconds: 5)),
+        realHttp(
+          () => fetchToFile(
+            Uri.parse('http://127.0.0.1:${server.port}/x'),
+            f,
+            1000,
+            null,
+            (_) {},
+          ),
+        ).timeout(const Duration(seconds: 5)),
         throwsA(isA<HttpException>()),
       );
     });
@@ -184,7 +232,15 @@ void main() {
       });
       final f = await out();
       final seen = <double>[];
-      await realHttp(() => fetchToFile(Uri.parse('http://127.0.0.1:${server.port}/x'), f, 10, null, seen.add));
+      await realHttp(
+        () => fetchToFile(
+          Uri.parse('http://127.0.0.1:${server.port}/x'),
+          f,
+          10,
+          null,
+          seen.add,
+        ),
+      );
       expect(seen, isNotEmpty);
       expect(seen.every((v) => v >= 0 && v <= 1), isTrue);
       expect(seen.last, 1.0);
@@ -196,7 +252,11 @@ void main() {
     await p.playItems([s('qaAAAAAAAA1')]);
     await until(() => playingId('qaAAAAAAAA1'));
     expect(p.loading.value, isFalse);
-    expect(p.currentStream.value, isNotNull, reason: 'stream info published once playing');
+    expect(
+      p.currentStream.value,
+      isNotNull,
+      reason: 'stream info published once playing',
+    );
     // change song: stream info must follow the new song, not stay stale/null
     await p.playItems([s('qaCCCCCCCC3')]);
     await until(() => playingId('qaCCCCCCCC3'));
@@ -205,20 +265,31 @@ void main() {
     expect(p.currentStream.value!.url, contains('qaCCCCCCCC3'));
   });
 
-  test('2.0.7: next song actually switches audio and position resets to 0', () async {
-    await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2', sec: 180)]);
-    await until(() => playingId('qaAAAAAAAA1'));
-    await p.seek(const Duration(seconds: 33));
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    await p.skipToNext();
-    await until(() => playingId('qaBBBBBBBB2'));
-    expect(playingId('qaAAAAAAAA1'), isFalse, reason: 'old deck must not keep sounding');
-    expect(p.current.value!.id, 'qaBBBBBBBB2');
-    expect(p.position, lessThan(const Duration(seconds: 3)), reason: 'no 0:33 carry-over');
-    expect(p.clock.nowMs, lessThan(3000));
-    expect(p.duration, const Duration(seconds: 180));
-    expect(p.loading.value, isFalse);
-  });
+  test(
+    '2.0.7: next song actually switches audio and position resets to 0',
+    () async {
+      await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2', sec: 180)]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      await p.seek(const Duration(seconds: 33));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await p.skipToNext();
+      await until(() => playingId('qaBBBBBBBB2'));
+      expect(
+        playingId('qaAAAAAAAA1'),
+        isFalse,
+        reason: 'old deck must not keep sounding',
+      );
+      expect(p.current.value!.id, 'qaBBBBBBBB2');
+      expect(
+        p.position,
+        lessThan(const Duration(seconds: 3)),
+        reason: 'no 0:33 carry-over',
+      );
+      expect(p.clock.nowMs, lessThan(3000));
+      expect(p.duration, const Duration(seconds: 180));
+      expect(p.loading.value, isFalse);
+    },
+  );
 
   // Apu: "ek gaana khatam hone ke baad chalna band ho jata hai" — one
   // song after another must keep playing until paused, lock screen too.
@@ -228,48 +299,194 @@ void main() {
       fakeAudio.durationFor = (_) => const Duration(milliseconds: 1200);
     });
 
-    test('queue continues by itself: song 1 ends, 2 and 3 play without a tap', () async {
-      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2), s('qaCCCCCCCC3', sec: 2)]);
-      await until(() => playingId('qaAAAAAAAA1'));
-      await until(() => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'), ms: 15000);
-      // lock screen / media session follows the automatic advance
-      expect(p.mediaItem.value?.id, 'qaBBBBBBBB2');
-      expect(p.playbackState.value.playing, isTrue);
-      expect(p.playbackState.value.controls, contains(MediaControl.skipToNext));
-      expect(p.playbackState.value.controls, contains(MediaControl.pause));
-      await until(() => p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'), ms: 15000);
-      expect(p.playing, isTrue);
-    }, timeout: const Timeout(Duration(seconds: 60)));
+    test(
+      'queue continues by itself: song 1 ends, 2 and 3 play without a tap',
+      () async {
+        await p.playItems([
+          s('qaAAAAAAAA1', sec: 2),
+          s('qaBBBBBBBB2', sec: 2),
+          s('qaCCCCCCCC3', sec: 2),
+        ]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        await until(
+          () =>
+              p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+          ms: 15000,
+        );
+        // lock screen / media session follows the automatic advance
+        expect(p.mediaItem.value?.id, 'qaBBBBBBBB2');
+        expect(p.playbackState.value.playing, isTrue);
+        expect(
+          p.playbackState.value.controls,
+          contains(MediaControl.skipToNext),
+        );
+        expect(p.playbackState.value.controls, contains(MediaControl.pause));
+        await until(
+          () =>
+              p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
+          ms: 15000,
+        );
+        expect(p.playing, isTrue);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
 
     test('repeat-all wraps to the first song and keeps playing', () async {
       p.queueModel.repeat = q.RepeatMode.all;
       addTearDown(() => p.queueModel.repeat = q.RepeatMode.off);
-      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2)], start: 1);
+      await p.playItems([
+        s('qaAAAAAAAA1', sec: 2),
+        s('qaBBBBBBBB2', sec: 2),
+      ], start: 1);
       await until(() => playingId('qaBBBBBBBB2'));
-      await until(() => p.current.value?.id == 'qaAAAAAAAA1' && playingId('qaAAAAAAAA1'), ms: 15000);
+      await until(
+        () => p.current.value?.id == 'qaAAAAAAAA1' && playingId('qaAAAAAAAA1'),
+        ms: 15000,
+      );
       expect(p.playing, isTrue);
     }, timeout: const Timeout(Duration(seconds: 60)));
 
-    test('repeat-one replays the same song; pause then really stops it', () async {
-      p.queueModel.repeat = q.RepeatMode.one;
-      addTearDown(() => p.queueModel.repeat = q.RepeatMode.off);
-      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2)]);
-      await until(() => playingId('qaAAAAAAAA1'));
-      await Future<void>.delayed(const Duration(milliseconds: 2600)); // past one full play
-      expect(p.current.value?.id, 'qaAAAAAAAA1', reason: 'repeat-one stays');
-      expect(playingId('qaAAAAAAAA1'), isTrue, reason: 'and is sounding again');
-      await p.pause();
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      expect(p.playing, isFalse);
-      expect(playingId('qaAAAAAAAA1'), isFalse);
-    }, timeout: const Timeout(Duration(seconds: 60)));
+    test(
+      'repeat-one replays the same song; pause then really stops it',
+      () async {
+        p.queueModel.repeat = q.RepeatMode.one;
+        addTearDown(() => p.queueModel.repeat = q.RepeatMode.off);
+        await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2)]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        await Future<void>.delayed(
+          const Duration(milliseconds: 2600),
+        ); // past one full play
+        expect(p.current.value?.id, 'qaAAAAAAAA1', reason: 'repeat-one stays');
+        expect(
+          playingId('qaAAAAAAAA1'),
+          isTrue,
+          reason: 'and is sounding again',
+        );
+        await p.pause();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(p.playing, isFalse);
+        expect(playingId('qaAAAAAAAA1'), isFalse);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
 
     test('shuffle queue still advances on completion', () async {
-      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2), s('qaCCCCCCCC3', sec: 2)], shuffle: true);
+      await p.playItems([
+        s('qaAAAAAAAA1', sec: 2),
+        s('qaBBBBBBBB2', sec: 2),
+        s('qaCCCCCCCC3', sec: 2),
+      ], shuffle: true);
       await until(() => p.playing);
       final first = p.current.value!.id;
       await until(() => p.current.value?.id != first && p.playing, ms: 15000);
       expect(playingId(p.current.value!.id), isTrue);
     }, timeout: const Timeout(Duration(seconds: 60)));
+  });
+
+  group('web lock screen (iPhone Safari background)', () {
+    setUp(() {
+      p.webLockMode = true;
+      p.pageHidden = () => true; // lock screen
+      p.autoAdvanceGap = const Duration(milliseconds: 2500); // the usual gap
+      fakeAudio.durationFor = (_) => const Duration(milliseconds: 1200);
+    });
+
+    test(
+      'hidden auto-advance: no gap, next song on the SAME deck, keeps playing',
+      () async {
+        await p.playItems([
+          s('qaAAAAAAAA1', sec: 2),
+          s('qaBBBBBBBB2', sec: 2),
+          s('qaCCCCCCCC3', sec: 2),
+        ]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        final deck = p.activePlayer;
+        expect(p.wantPlaying, isTrue);
+        // 1.2 s song + hand-off must beat the 2.5 s gap: in the background
+        // that gap is where iOS suspended the page and playback died.
+        await until(
+          () =>
+              p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+          ms: 4000,
+        );
+        expect(
+          identical(p.activePlayer, deck),
+          isTrue,
+          reason: 'same audio element iOS already unlocked',
+        );
+        expect(p.mediaItem.value?.id, 'qaBBBBBBBB2');
+        expect(p.playbackState.value.playing, isTrue);
+        expect(
+          p.playbackState.value.speed,
+          greaterThan(0),
+          reason: 'speed 0 reads as paused to iOS',
+        );
+        await until(
+          () =>
+              p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
+          ms: 6000,
+        );
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
+      'media-session actions: next, pause, play, seekto from the lock screen',
+      () async {
+        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+        await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        p.handleMediaAction('nexttrack');
+        await until(
+          () =>
+              p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+        );
+        p.handleMediaAction('pause');
+        await until(() => !anyPlaying());
+        expect(p.wantPlaying, isFalse);
+        p.handleMediaAction('play');
+        await until(() => playingId('qaBBBBBBBB2'));
+        p.handleMediaAction('seekto', seekSeconds: 42);
+        await until(() => p.position.inSeconds >= 41);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
+      'visible again: wanted-but-frozen playback resumes without a tap',
+      () async {
+        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+        await p.playItems([s('qaAAAAAAAA1')]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        await p.activePlayer.pause(); // iOS froze it; listener never paused
+        await until(() => !anyPlaying());
+        expect(p.wantPlaying, isTrue);
+        p.handleMediaAction('visible');
+        await until(() => playingId('qaAAAAAAAA1'));
+        // But a hand pause stays paused on return.
+        await p.pause();
+        await until(() => !anyPlaying());
+        p.handleMediaAction('visible');
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(anyPlaying(), isFalse);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
+      'going hidden prepares the next song while the page is awake',
+      () async {
+        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+        await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        p.handleMediaAction('hidden');
+        await until(
+          () => fakeAudio.players.values.any(
+            (x) => x.uri?.contains('/qaBBBBBBBB2/') ?? false,
+          ),
+        );
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
   });
 }
