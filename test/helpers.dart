@@ -35,7 +35,10 @@ class FakeNet extends Net {
   final FutureOr<NetResponse?> Function(NetRequest r, String body) handler;
   FakeNet(this.handler);
   @override
-  Future<NetResponse> send(NetRequest r, {Duration timeout = const Duration(seconds: 20)}) async {
+  Future<NetResponse> send(
+    NetRequest r, {
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
     log.add(r);
     final body = r.body == null ? '' : utf8.decode(r.body!);
     final res = await handler(r, body);
@@ -43,11 +46,16 @@ class FakeNet extends Net {
   }
 }
 
-NetResponse jsonRes(Object o, [int status = 200]) =>
-    NetResponse(status, const {'content-type': 'application/json'}, Uint8List.fromList(utf8.encode(o is String ? o : jsonEncode(o))));
+NetResponse jsonRes(Object o, [int status = 200]) => NetResponse(status, const {
+  'content-type': 'application/json',
+}, Uint8List.fromList(utf8.encode(o is String ? o : jsonEncode(o))));
 
 /// A synthetic player response (what YouTube returns for a playable song).
-Map<String, dynamic> fakePlayer(String id, {int durationMs = 200000, double loudness = 3.0}) => {
+Map<String, dynamic> fakePlayer(
+  String id, {
+  int durationMs = 200000,
+  double loudness = 3.0,
+}) => {
   'playabilityStatus': {'status': 'OK'},
   'streamingData': {
     'adaptiveFormats': [
@@ -77,7 +85,12 @@ Map<String, dynamic> fakePlayer(String id, {int durationMs = 200000, double loud
         'approxDurationMs': '$durationMs',
         'url': 'https://media.example/$id/249?expire=4102444800',
       },
-      {'itag': 137, 'mimeType': 'video/mp4; codecs="avc1"', 'bitrate': 4000000, 'url': 'https://media.example/$id/137'},
+      {
+        'itag': 137,
+        'mimeType': 'video/mp4; codecs="avc1"',
+        'bitrate': 4000000,
+        'url': 'https://media.example/$id/137',
+      },
     ],
   },
 };
@@ -85,8 +98,18 @@ Map<String, dynamic> fakePlayer(String id, {int durationMs = 200000, double loud
 /// Default fake catalogue: fixtures for browse/search, synthetic players.
 FutureOr<NetResponse?> catalogue(NetRequest r, String body) {
   final u = r.url.toString();
-  if (r.method == 'PROPFIND') return NetResponse(207, const {'content-type': 'application/xml'}, Uint8List.fromList(utf8.encode(davListing(r.url))));
-  if (u.contains('sw.js_data')) return NetResponse(200, const {}, Uint8List.fromList(utf8.encode(')]}\'\n[["CgtFakeVisitorDataXXXXXXXXXXXX"]]')));
+  if (r.method == 'PROPFIND')
+    return NetResponse(207, const {
+      'content-type': 'application/xml',
+    }, Uint8List.fromList(utf8.encode(davListing(r.url))));
+  if (u.contains('sw.js_data'))
+    return NetResponse(
+      200,
+      const {},
+      Uint8List.fromList(
+        utf8.encode(')]}\'\n[["CgtFakeVisitorDataXXXXXXXXXXXX"]]'),
+      ),
+    );
   if (u.contains('/player')) {
     final id = (jsonDecode(body) as Map)['videoId'] as String;
     return jsonRes(fakePlayer(id));
@@ -103,22 +126,32 @@ FutureOr<NetResponse?> catalogue(NetRequest r, String body) {
     if (p.startsWith('EgWKAQIgAW')) return jsonRes(fixture('s_artists.json'));
     return jsonRes(fixture('s_fplaylists.json'));
   }
-  if (u.contains('get_search_suggestions')) return jsonRes(fixture('suggest.json'));
+  if (u.contains('get_search_suggestions'))
+    return jsonRes(fixture('suggest.json'));
   if (u.contains('/next')) return jsonRes(fixture('next.json'));
   if (u.contains('/browse')) {
     final b = jsonDecode(body) as Map;
     final id = b['browseId'] as String?;
-    if (b['continuation'] != null || u.contains('ctoken=')) return jsonRes(fixture('pl_cont.json'));
+    if (b['continuation'] != null || u.contains('ctoken='))
+      return jsonRes(fixture('pl_cont.json'));
     if (id == 'FEmusic_home') return jsonRes(fixture('home.json'));
     if (id == 'FEmusic_moods_and_genres') return jsonRes(fixture('moods.json'));
-    if (id == 'FEmusic_moods_and_genres_category') return jsonRes(fixture('mood_cat.json'));
-    if (id == 'FEmusic_non_music_audio') return jsonRes(fixture('podcasts.json'));
-    if (id != null && id.startsWith('MPSP')) return jsonRes(fixture('podcast_show.json'));
-    if (id == 'FEmusic_new_releases' || id == 'FEmusic_charts') return jsonRes(fixture('newrel.json'));
-    if (id != null && id.startsWith('MPRE')) return jsonRes(fixture('album.json'));
-    if (id != null && id.startsWith('MPLY')) return jsonRes(fixture('lyrics_tab.json'));
-    if (id != null && id.startsWith('UC')) return jsonRes(fixture('artist.json'));
-    if (id != null && id.startsWith('VL')) return jsonRes(fixture('pl_big.json'));
+    if (id == 'FEmusic_moods_and_genres_category')
+      return jsonRes(fixture('mood_cat.json'));
+    if (id == 'FEmusic_non_music_audio')
+      return jsonRes(fixture('podcasts.json'));
+    if (id != null && id.startsWith('MPSP'))
+      return jsonRes(fixture('podcast_show.json'));
+    if (id == 'FEmusic_new_releases' || id == 'FEmusic_charts')
+      return jsonRes(fixture('newrel.json'));
+    if (id != null && id.startsWith('MPRE'))
+      return jsonRes(fixture('album.json'));
+    if (id != null && id.startsWith('MPLY'))
+      return jsonRes(fixture('lyrics_tab.json'));
+    if (id != null && id.startsWith('UC'))
+      return jsonRes(fixture('artist.json'));
+    if (id != null && id.startsWith('VL'))
+      return jsonRes(fixture('pl_big.json'));
     return jsonRes({});
   }
   if (u.contains('lrclib.net/api/get')) {
@@ -142,7 +175,8 @@ class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   /// a deck disposes it, and tests counting load attempts (dead-song
   /// retries) must still see the loads that happened before disposal.
   final List<FakePlayerPlatform> allPlayers = [];
-  Duration Function(String uri) durationFor = (_) => const Duration(seconds: 200);
+  Duration Function(String uri) durationFor = (_) =>
+      const Duration(seconds: 200);
 
   /// Loads of matching links fail (like a 403 from the server).
   bool Function(String uri) failLoad = (_) => false;
@@ -151,6 +185,11 @@ class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   /// sound) this many times — the web/lock-screen dropped play() that
   /// left the next song's thumbnail showing in silence (2.0.13).
   int Function(String uri) dropPlayTimes = (_) => 0;
+
+  /// Like just_audio_web: NO periodic position events while sounding
+  /// (timeupdate never broadcasts there), so event position looks
+  /// frozen during healthy playback — the 2.0.13 stutter trigger.
+  bool sparseEvents = false;
   final Map<String, int> _droppedPlays = {};
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
@@ -161,13 +200,17 @@ class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   }
 
   @override
-  Future<DisposePlayerResponse> disposePlayer(DisposePlayerRequest request) async {
+  Future<DisposePlayerResponse> disposePlayer(
+    DisposePlayerRequest request,
+  ) async {
     players.remove(request.id)?.close();
     return DisposePlayerResponse();
   }
 
   @override
-  Future<DisposeAllPlayersResponse> disposeAllPlayers(DisposeAllPlayersRequest request) async {
+  Future<DisposeAllPlayersResponse> disposeAllPlayers(
+    DisposeAllPlayersRequest request,
+  ) async {
     for (final p in players.values) {
       p.close();
     }
@@ -196,11 +239,14 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   Timer? _end;
   Timer? _posTimer;
   final List<String> loads = [];
+  int pauseCount = 0;
   Map<String, String>? headers;
 
   FakePlayerPlatform(super.id, this.owner);
 
-  Duration get position => playing && state == ProcessingStateMessage.ready ? _pos + DateTime.now().difference(_at) * speed : _pos;
+  Duration get position => playing && state == ProcessingStateMessage.ready
+      ? _pos + DateTime.now().difference(_at) * speed
+      : _pos;
 
   void _emit() {
     _events.add(
@@ -219,7 +265,8 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
 
   void _schedule() {
     _end?.cancel();
-    if (!playing || duration == null || state != ProcessingStateMessage.ready) return;
+    if (!playing || duration == null || state != ProcessingStateMessage.ready)
+      return;
     final left = duration! - position;
     _end = Timer(left < Duration.zero ? Duration.zero : left * (1 / speed), () {
       _pos = duration!;
@@ -333,15 +380,18 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
 
   static Map<String, String>? _headersOf(AudioSourceMessage m) {
     if (m is UriAudioSourceMessage) return m.headers?.cast<String, String>();
-    if (m is ClippingAudioSourceMessage) return m.child.headers?.cast<String, String>();
-    if (m is ConcatenatingAudioSourceMessage && m.children.isNotEmpty) return _headersOf(m.children.first);
+    if (m is ClippingAudioSourceMessage)
+      return m.child.headers?.cast<String, String>();
+    if (m is ConcatenatingAudioSourceMessage && m.children.isNotEmpty)
+      return _headersOf(m.children.first);
     return null;
   }
 
   static String? _uriOf(AudioSourceMessage m) {
     if (m is UriAudioSourceMessage) return m.uri;
     if (m is ClippingAudioSourceMessage) return m.child.uri;
-    if (m is ConcatenatingAudioSourceMessage && m.children.isNotEmpty) return _uriOf(m.children.first);
+    if (m is ConcatenatingAudioSourceMessage && m.children.isNotEmpty)
+      return _uriOf(m.children.first);
     return null;
   }
 
@@ -362,7 +412,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
     // Real platforms report position periodically while sounding.
     _posTimer?.cancel();
     _posTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
-      if (!playing) return;
+      if (!playing || owner.sparseEvents) return;
       _pos = position;
       _at = DateTime.now();
       _emit();
@@ -372,6 +422,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
 
   @override
   Future<PauseResponse> pause(PauseRequest request) async {
+    pauseCount++;
     _pos = position;
     _at = DateTime.now();
     playing = false;
@@ -386,7 +437,8 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   Future<SeekResponse> seek(SeekRequest request) async {
     _pos = request.position ?? Duration.zero;
     _at = DateTime.now();
-    if (state == ProcessingStateMessage.completed) state = ProcessingStateMessage.ready;
+    if (state == ProcessingStateMessage.completed)
+      state = ProcessingStateMessage.ready;
     _emit();
     _schedule();
     return SeekResponse();
@@ -409,11 +461,16 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   }
 
   @override
-  Future<SetSkipSilenceResponse> setSkipSilence(SetSkipSilenceRequest request) async => SetSkipSilenceResponse();
+  Future<SetSkipSilenceResponse> setSkipSilence(
+    SetSkipSilenceRequest request,
+  ) async => SetSkipSilenceResponse();
   @override
-  Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async => SetLoopModeResponse();
+  Future<SetLoopModeResponse> setLoopMode(SetLoopModeRequest request) async =>
+      SetLoopModeResponse();
   @override
-  Future<SetShuffleModeResponse> setShuffleMode(SetShuffleModeRequest request) async => SetShuffleModeResponse();
+  Future<SetShuffleModeResponse> setShuffleMode(
+    SetShuffleModeRequest request,
+  ) async => SetShuffleModeResponse();
   @override
   Future<DisposeResponse> dispose(DisposeRequest request) async {
     close();
@@ -468,13 +525,24 @@ late FakeJustAudio fakeAudio;
 Directory? _hiveDir;
 
 /// Builds the whole app's services against fakes. Call once per test file.
-Future<Services> makeServices({FakeNet? net, ByteEqualizer? equalizer, ListenTogether Function(Settings settings)? party}) async {
+Future<Services> makeServices({
+  FakeNet? net,
+  ByteEqualizer? equalizer,
+  ListenTogether Function(Settings settings)? party,
+}) async {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
   final m = binding.defaultBinaryMessenger;
-  for (final ch in ['com.ryanheise.audio_session', 'com.ryanheise.android_audio_manager', 'com.ryanheise.av_audio_session']) {
+  for (final ch in [
+    'com.ryanheise.audio_session',
+    'com.ryanheise.android_audio_manager',
+    'com.ryanheise.av_audio_session',
+  ]) {
     m.setMockMethodCallHandler(MethodChannel(ch), (call) async => null);
   }
-  m.setMockMethodCallHandler(const MethodChannel('dev.fluttercommunity.plus/connectivity'), (call) async => ['wifi']);
+  m.setMockMethodCallHandler(
+    const MethodChannel('dev.fluttercommunity.plus/connectivity'),
+    (call) async => ['wifi'],
+  );
   fakeAudio = FakeJustAudio();
   JustAudioPlatform.instance = fakeAudio;
   SubPage.forgetScroll();
@@ -489,7 +557,13 @@ Future<Services> makeServices({FakeNet? net, ByteEqualizer? equalizer, ListenTog
   final n = net ?? FakeNet(catalogue);
   final yt = InnerTube(n);
   final resolver = StreamResolver(yt);
-  final handler = ByteAudioHandler(resolver: resolver, yt: yt, library: library, settings: settings, equalizer: equalizer);
+  final handler = ByteAudioHandler(
+    resolver: resolver,
+    yt: yt,
+    library: library,
+    settings: settings,
+    equalizer: equalizer,
+  );
   final s = Services(
     net: n,
     yt: yt,
@@ -503,7 +577,13 @@ Future<Services> makeServices({FakeNet? net, ByteEqualizer? equalizer, ListenTog
     importer: LinkImporter(yt, n),
     player: handler,
     stats: stats,
-    party: party?.call(settings) ?? ListenTogether(player: NullSyncPlayer(), deviceId: settings.deviceId, displayName: () => 'Test listener'),
+    party:
+        party?.call(settings) ??
+        ListenTogether(
+          player: NullSyncPlayer(),
+          deviceId: settings.deviceId,
+          displayName: () => 'Test listener',
+        ),
   );
   Services.i = s;
   await s.scrobbler.open();
@@ -528,7 +608,6 @@ String davListing(Uri folder) {
       '${resp('${base}Kesariya.m4a', size: 3900000, name: 'Kesariya.m4a')}'
       '</d:multistatus>';
 }
-
 
 /// Listen together's player hook, doing nothing (widget tests).
 class NullSyncPlayer implements SyncPlayer {

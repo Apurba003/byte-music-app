@@ -370,30 +370,22 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
-    test(
-      'foreground auto-advance: dropped play() of next song still sounds '
-      '(thumbnail showed, silence bug)',
-      () async {
-        // Song 2's first two play() calls vanish silently, like web/iOS.
-        fakeAudio.dropPlayTimes = (uri) =>
-            uri.contains('qaBBBBBBBB2') ? 2 : 0;
-        addTearDown(() => fakeAudio.dropPlayTimes = (_) => 0);
-        await p.playItems([
-          s('qaAAAAAAAA1', sec: 2),
-          s('qaBBBBBBBB2', sec: 30),
-          s('qaCCCCCCCC3', sec: 30),
-        ]);
-        await until(() => playingId('qaAAAAAAAA1'));
-        await until(
-          () => p.current.value?.id == 'qaBBBBBBBB2',
-          ms: 15000,
-        );
-        // Metadata/thumbnail already moved; audio must follow by itself.
-        await until(() => playingId('qaBBBBBBBB2'), ms: 15000);
-        expect(p.playing, isTrue);
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+    test('foreground auto-advance: dropped play() of next song still sounds '
+        '(thumbnail showed, silence bug)', () async {
+      // Song 2's first two play() calls vanish silently, like web/iOS.
+      fakeAudio.dropPlayTimes = (uri) => uri.contains('qaBBBBBBBB2') ? 2 : 0;
+      addTearDown(() => fakeAudio.dropPlayTimes = (_) => 0);
+      await p.playItems([
+        s('qaAAAAAAAA1', sec: 2),
+        s('qaBBBBBBBB2', sec: 30),
+        s('qaCCCCCCCC3', sec: 30),
+      ]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      await until(() => p.current.value?.id == 'qaBBBBBBBB2', ms: 15000);
+      // Metadata/thumbnail already moved; audio must follow by itself.
+      await until(() => playingId('qaBBBBBBBB2'), ms: 15000);
+      expect(p.playing, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
     test('shuffle queue still advances on completion', () async {
       await p.playItems([
@@ -455,6 +447,42 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
+    test('healthy web playback with sparse events is never pause-nudged '
+        '(ruk ruk ke chal raha hai stutter)', () async {
+      // just_audio_web emits no timeupdate playback events: event
+      // position freezes while the song sounds fine. The bridge
+      // element state is the truth and says not-paused, advancing.
+      fakeAudio.sparseEvents = true;
+      addTearDown(() => fakeAudio.sparseEvents = false);
+      final t0 = DateTime.now();
+      p.webAudioState = () => (
+        posMs: DateTime.now().difference(t0).inMilliseconds,
+        paused: false,
+        readyState: 4,
+      );
+      addTearDown(() => p.webAudioState = () => null);
+      fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+      await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      final pausesAtStart = fakeAudio.allPlayers.fold<int>(
+        0,
+        (a, x) => a + x.pauseCount,
+      );
+      // Past the old 900 ms verify AND the 2.5 s watchdog, twice.
+      await Future<void>.delayed(const Duration(milliseconds: 6000));
+      final pausesNow = fakeAudio.allPlayers.fold<int>(
+        0,
+        (a, x) => a + x.pauseCount,
+      );
+      expect(
+        pausesNow,
+        pausesAtStart,
+        reason: 'a sounding song must never be pause/play-nudged',
+      );
+      expect(playingId('qaAAAAAAAA1'), isTrue);
+      expect(p.playing, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
     test(
       'media-session actions: next, pause, play, seekto from the lock screen',
       () async {
@@ -498,24 +526,24 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
-    test(
-      'lock screen state sync: playing shows playing, pause shows paused, play resumes',
-      () async {
-        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
-        await p.playItems([s('qaAAAAAAAA1')]);
-        await until(() => playingId('qaAAAAAAAA1'));
-        expect(p.lockPlaying, isTrue, reason: 'song playing -> lock shows playing');
-        p.handleMediaAction('pause'); // lock-screen pause button
-        await until(() => !anyPlaying());
-        expect(p.lockPlaying, isFalse, reason: 'paused -> lock shows paused');
-        p.handleMediaAction('play'); // lock-screen play button
-        await until(() => playingId('qaAAAAAAAA1'));
-        expect(p.lockPlaying, isTrue);
-        await p.pause(); // in-app pause syncs too
-        expect(p.lockPlaying, isFalse);
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+    test('lock screen state sync: playing shows playing, pause shows paused, play resumes', () async {
+      fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+      await p.playItems([s('qaAAAAAAAA1')]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      expect(
+        p.lockPlaying,
+        isTrue,
+        reason: 'song playing -> lock shows playing',
+      );
+      p.handleMediaAction('pause'); // lock-screen pause button
+      await until(() => !anyPlaying());
+      expect(p.lockPlaying, isFalse, reason: 'paused -> lock shows paused');
+      p.handleMediaAction('play'); // lock-screen play button
+      await until(() => playingId('qaAAAAAAAA1'));
+      expect(p.lockPlaying, isTrue);
+      await p.pause(); // in-app pause syncs too
+      expect(p.lockPlaying, isFalse);
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
     test(
       'hidden advance 1->2->3 distinct, repeat off (no first-song repeat)',
@@ -531,12 +559,14 @@ void main() {
         await until(() => playingId('qaAAAAAAAA1'));
         seen.add(p.current.value!.id);
         await until(
-          () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+          () =>
+              p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
           ms: 5000,
         );
         seen.add(p.current.value!.id);
         await until(
-          () => p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
+          () =>
+              p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
           ms: 5000,
         );
         seen.add(p.current.value!.id);
@@ -546,44 +576,36 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
-    test(
-      'hidden advance skips a duplicate of the ended song',
-      () async {
-        p.queueModel.repeat = q.RepeatMode.off;
-        p.queueModel.setShuffle(false);
-        await p.playItems([
-          s('qaAAAAAAAA1', sec: 2),
-          s('qaAAAAAAAA1', sec: 2), // duplicate next (queue/radio refill)
-          s('qaBBBBBBBB2', sec: 2),
-        ]);
-        await until(() => playingId('qaAAAAAAAA1'));
-        // Must land on the distinct second song, not replay the first.
-        await until(
-          () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
-          ms: 6000,
-        );
-        expect(p.queueModel.position, 2);
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+    test('hidden advance skips a duplicate of the ended song', () async {
+      p.queueModel.repeat = q.RepeatMode.off;
+      p.queueModel.setShuffle(false);
+      await p.playItems([
+        s('qaAAAAAAAA1', sec: 2),
+        s('qaAAAAAAAA1', sec: 2), // duplicate next (queue/radio refill)
+        s('qaBBBBBBBB2', sec: 2),
+      ]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      // Must land on the distinct second song, not replay the first.
+      await until(
+        () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+        ms: 6000,
+      );
+      expect(p.queueModel.position, 2);
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
-    test(
-      'element ended action advances once (JS bridge backup)',
-      () async {
-        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
-        await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
-        await until(() => playingId('qaAAAAAAAA1'));
-        p.handleMediaAction('ended');
-        await until(
-          () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
-        );
-        // A second stray ended for the same load must not skip again.
-        p.handleMediaAction('ended');
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-        expect(p.current.value?.id, 'qaBBBBBBBB2');
-      },
-      timeout: const Timeout(Duration(seconds: 60)),
-    );
+    test('element ended action advances once (JS bridge backup)', () async {
+      fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+      await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      p.handleMediaAction('ended');
+      await until(
+        () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+      );
+      // A second stray ended for the same load must not skip again.
+      p.handleMediaAction('ended');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(p.current.value?.id, 'qaBBBBBBBB2');
+    }, timeout: const Timeout(Duration(seconds: 60)));
 
     test(
       'going hidden prepares the next song while the page is awake',
