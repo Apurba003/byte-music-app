@@ -33,6 +33,11 @@ class PlayQueue {
     _order = List.generate(items.length, (i) => i);
     _pos = items.isEmpty ? -1 : start.clamp(0, items.length - 1);
     if (shuffle != null) _shuffle = shuffle;
+    // Shuffle button (explicit shuffle, no chosen start): don't always
+    // start with track #1 (Liked Shuffle = same first song every time).
+    if (shuffle == true && start == 0 && items.length > 1) {
+      _pos = _rng.nextInt(items.length);
+    }
     if (_shuffle) _shuffleKeepingCurrent();
   }
 

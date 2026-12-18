@@ -285,7 +285,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     for (final p in [_cur, _idle]) {
       _subs.add(
         p.playbackEventStream.listen(
-          (_) => _broadcast(p),
+          (e) {
+            // Raw platform position: just_audio's `position`/`playing`
+            // interpolate from intent, so a silently dropped play() still
+            // "advances" — the event's own updatePosition is the truth
+            // (thumbnail showed, timestamp ran, no sound: 2.0.13).
+            _eventPosMs[p] = e.updatePosition.inMilliseconds;
+            _eventAtMs[p] = DateTime.now().millisecondsSinceEpoch;
+            _broadcast(p);
+          },
           onError: (Object e, StackTrace st) => _onPlayerError(p, e),
         ),
       );
@@ -489,6 +497,24 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// left the previous song sounding / the new one silent. One retry once
   /// the deck reports ready; a newer tap (token change) cancels it.
   void _playDeck(int token, {int attempt = 0}) {
+    if (attempt > 0) {
+      // just_audio thinks it is already playing (intent), so a plain
+      // play() again may never reach the platform element that dropped
+      // the first one. Pause first to reset intent, then play for real.
+      final deck = _cur;
+      unawaited(
+        deck.pause().then((_) {
+          if (token == _loadToken && _wantPlaying && _cur == deck) {
+            _playDeckNow(token, attempt: attempt);
+          }
+        }, onError: (_) => _playDeckNow(token, attempt: attempt)),
+      );
+      return;
+    }
+    _playDeckNow(token, attempt: attempt);
+  }
+
+  void _playDeckNow(int token, {int attempt = 0}) {
     _cur.play().then(
       (_) {},
       onError: (_) {
@@ -504,7 +530,42 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         }
       },
     );
+    // 2.0.13 bug hunt (Apu: dusre gaane ka thumbnail aata hai, play nahi
+    // hota): a play() can also be dropped SILENTLY — no error, the future
+    // just never starts sound (web element still buffering, iOS refusing
+    // in background). The error retry above never fired and nothing else
+    // noticed: metadata/thumbnail of the next song showed, silence forever.
+    // Verify it really started, independently of the play() future (which
+    // only completes when playback ends/pauses), and retry if it didn't.
+    if (attempt < 4) {
+      // just_audio's `playing` is intent, not sound: it reads true even
+      // when the platform dropped the play. Position advancing is proof.
+      final deck = _cur;
+      final posAtCall = _eventPosMs[deck] ?? 0;
+      Future<void>.delayed(const Duration(milliseconds: 900), () {
+        if (token == _loadToken &&
+            _wantPlaying &&
+            !loading.value &&
+            !inGap &&
+            !_fading &&
+            _deckToken == token &&
+            _cur == deck &&
+            _cur.processingState != ProcessingState.completed &&
+            _cur.processingState != ProcessingState.idle &&
+            (_eventPosMs[deck] ?? 0) - posAtCall < 200) {
+          _playDeck(token, attempt: attempt + 1);
+        }
+      });
+    }
   }
+
+  // 2.0.13: silent-deck watchdog state (see _onTick).
+  DateTime? _silentSince;
+  int _silentNudges = 0;
+  int _silentToken = -1;
+  int _silentPosMs = -1;
+  final Map<AudioPlayer, int> _eventPosMs = {};
+  final Map<AudioPlayer, int> _eventAtMs = {};
 
   /// Lock-screen / Media Session taps (web bridge) and visibility changes.
   /// Public so tests can drive the exact lock-screen path.
@@ -553,6 +614,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // (synchronous localStorage mirror on web) so reopening after
         // iOS kills the page resumes exactly here.
         saveResumePoint();
+        // Song ended in foreground, user locks/home-switches during the
+        // 2.5s gap: timers/tick get suspended, next song would strand
+        // silent on the lock screen. Flush the gap NOW while awake.
+        if (inGap && _wantPlaying) _gapElapsed();
         // Going to the lock screen: make sure the next song is already
         // resolved + buffering while the page is still awake.
         _prefetchNextWeb();
@@ -982,7 +1047,20 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }) async {
     final playable = items.where((i) => i.isPlayable).toList();
     if (playable.isEmpty) return;
-    final s = start.clamp(0, playable.length - 1);
+    // Remap start through the playable filter: callers pass an index
+    // into the unfiltered list.
+    var s = 0;
+    if (start > 0) {
+      final wanted = items[start.clamp(0, items.length - 1)];
+      final at = playable.indexWhere((i) => i.id == wanted.id);
+      s = at >= 0
+          ? at
+          : items
+                .take(start.clamp(0, items.length))
+                .where((i) => i.isPlayable)
+                .length
+                .clamp(0, playable.length - 1);
+    }
     playingFrom.value =
         from ??
         (radio
@@ -1358,6 +1436,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> seek(Duration position) async {
+    final dur = duration;
+    if (position < Duration.zero) position = Duration.zero;
+    if (dur != null && position > dur - const Duration(milliseconds: 250)) {
+      position = dur > const Duration(milliseconds: 250)
+          ? dur - const Duration(milliseconds: 250)
+          : Duration.zero;
+    }
     if (remote != null) {
       clock.set(position.inMilliseconds);
       return remote!.remoteSeek(position);
@@ -1411,6 +1496,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> skipToQueueItem(int index) async {
+    if (index < 0 || index >= queueModel.length) return;
     _cancelFade(finishIncoming: false);
     queueModel.jumpTo(index);
     await _playCurrent();
@@ -1449,7 +1535,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _ease = null;
     await _cur.setSpeed(s);
     await _idle.setSpeed(s);
-    clock.set(_cur.position.inMilliseconds, speed: s);
+    clock.set(position.inMilliseconds, speed: s);
     // just_audio fires its playback event BEFORE updating speed, so a
     // broadcast from that event still carries the old speed; while paused
     // nothing else broadcasts, leaving the lock-screen bar at the old rate
@@ -1624,9 +1710,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _prefetchCovers();
     _prefetchNextWeb(); // next links resolve while this song loads/plays
     if (remote != null) {
-      await _cur.stop();
-      await remote!.load(it, startAt: startAt);
-      if (token == _loadToken) loading.value = false;
+      try {
+        await _cur.stop();
+        await remote!.load(it, startAt: startAt);
+      } catch (_) {
+        // never leave loading stuck on (blocks advance/watchdog)
+      } finally {
+        if (token == _loadToken) loading.value = false;
+      }
       return;
     }
     _automixKick(it);
@@ -1642,14 +1733,23 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _cur = _idle;
       _idle = old;
       _preparedOnIdle = null;
-      await old.stop();
+      // A throw here used to strand the song: metadata showing, loading
+      // stuck true, no play/skip/watchdog. Deck is already loaded, so
+      // stop/volume/speed failures must not block starting it.
+      try {
+        await old.stop();
+      } catch (_) {}
       // 2.0.4 QA: a newer tap during these awaits owns the decks and the
       // loading flag now — this stale start must not clear its loading
       // (that unfroze the new song's clock on the old position).
       if (token != _loadToken) return;
-      await _cur.setVolume(_gainFor(it));
+      try {
+        await _cur.setVolume(_gainFor(it));
+      } catch (_) {}
       if (token != _loadToken) return;
-      await _cur.setSpeed(settings.speed);
+      try {
+        await _cur.setSpeed(settings.speed);
+      } catch (_) {}
       if (token != _loadToken) return;
       currentStream.value = _preparedStream ?? _streamFor[it.id];
       _deckToken = token;
@@ -2263,6 +2363,64 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
       return;
     }
+    // 2.0.13 silent-deck watchdog: music is wanted, the next song is
+    // loaded and showing (thumbnail/metadata updated), but the deck is
+    // not actually playing — a dropped play() in foreground, lock
+    // screen or another app. The old watchdog only counted stalls while
+    // p.playing was true, so this sat silent forever. Nudge play a few
+    // times, then reload the song fresh; never fight a hand pause
+    // (_wantPlaying false), the gap, a fade, or a load in flight.
+    // Position frozen is the signal (just_audio `playing` is only intent
+    // and reads true for a dropped play). Near the end is excluded: the
+    // completion/backup-advance path owns that.
+    final silentDurMs = p.duration?.inMilliseconds;
+    final rawPosMs = _eventPosMs[p] ?? 0;
+    if (_wantPlaying &&
+        remote == null &&
+        !loading.value &&
+        !inGap &&
+        !_fading &&
+        _deckToken == _loadToken &&
+        current.value != null &&
+        (silentDurMs == null || rawPosMs < silentDurMs - 2000) &&
+        (p.processingState == ProcessingState.ready ||
+            p.processingState == ProcessingState.buffering ||
+            p.processingState == ProcessingState.loading)) {
+      if (_silentToken != _loadToken || rawPosMs != _silentPosMs) {
+        _silentNudges = 0; // raw position moved (or new song): sounding
+        _silentToken = _loadToken;
+        _silentPosMs = rawPosMs;
+        _silentSince = DateTime.now();
+      }
+      if (DateTime.now().difference(_silentSince!) >
+          const Duration(milliseconds: 2500)) {
+        _silentSince = DateTime.now();
+        _silentNudges++;
+        // Escalate to a reload only when platform events are arriving
+        // yet the raw position is frozen (truly stuck). If events are
+        // sparse on this platform, keep nudging play (harmless when
+        // already sounding) instead of reloading a healthy song.
+        final eventsFresh =
+            DateTime.now().millisecondsSinceEpoch - (_eventAtMs[p] ?? 0) <
+            3000;
+        if (_silentNudges <= 3 || !eventsFresh) {
+          if (_silentNudges > 6) _silentNudges = 0;
+          _playDeck(_loadToken);
+        } else if (!_recovering) {
+          _silentNudges = 0;
+          unawaited(
+            _handleLoadError(
+              current.value!,
+              StateError('deck silent: play never started'),
+              _resumeAt(current.value!, p.position),
+            ),
+          );
+        }
+      }
+    } else {
+      _silentSince = null;
+      if (p.playing) _silentNudges = 0;
+    }
     _sleepTick();
     _easeTick();
     topUpRadio(); // 1.4.5: similar songs ahead from the song's start
@@ -2309,6 +2467,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (plan.effectiveMs(ms) > 0 &&
         pos >= plan.startNextAt(ms) &&
         _preparedOnIdle?.id == next.id &&
+        // Web background: no deck-swap transition (iOS refuses play on
+        // the never-unlocked element); same-deck advance at song end.
+        !(webLockMode && pageHidden()) &&
         sleep.value.$1 != SleepMode.endOfTrack) {
       _startTransition(null, plan.effectiveMs(ms));
     }
@@ -2584,7 +2745,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _setLowCut(incomingDeck, inCut);
     }
     _fadeStartAt = DateTime.now().millisecondsSinceEpoch;
-    unawaited(incomingDeck.play());
+    _playDeck(_loadToken); // verified start, not fire-and-forget
     clock.set(
       from,
       playing: true,
@@ -2755,7 +2916,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // Web lock screen: speed 0 reads as paused to iOS and kills the
         // session during the hand-off; report the real rate while playing
         // is intended (position itself stays frozen in the clock).
-        speed: (loading.value || !_deckIsCurrent || (inGap && !p.playing))
+        speed: (loading.value ||
+                !_deckIsCurrent ||
+                (inGap && !p.playing) ||
+                p.processingState == ProcessingState.buffering ||
+                p.processingState == ProcessingState.loading)
             ? (webLockMode && playingNow ? settings.speed : 0)
             : p.speed,
         queueIndex: queueModel.position < 0 ? null : queueModel.position,
