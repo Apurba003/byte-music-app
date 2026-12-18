@@ -245,7 +245,9 @@ class Services {
     deviceId: settings.deviceId,
     deviceName: () {
       final n = route.info.deviceName;
-      return n.isNotEmpty && n != 'This phone' ? n : (defaultTargetPlatform == TargetPlatform.iOS ? 'iPhone' : 'Android phone');
+      if (n.isNotEmpty && n != 'This phone') return n;
+      if (kIsWeb) return defaultTargetPlatform == TargetPlatform.iOS ? 'iPhone (web)' : 'Web browser';
+      return defaultTargetPlatform == TargetPlatform.iOS ? 'iPhone' : 'Android phone';
     },
     onApplied: cloudApplied,
   );
