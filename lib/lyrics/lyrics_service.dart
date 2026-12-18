@@ -80,6 +80,13 @@ class LyricsService {
   /// The file path of a song on this phone (for a .lrc next to it).
   String? Function(Item song)? localPath;
 
+  /// The canonical audio version of a music video (what actually plays,
+  /// with its own duration), set by Services from the player. Lyrics are
+  /// then picked/cached for the audio cut, not the video cut (2.0.14:
+  /// a video with a 20 s intro used to pull album timings for a duration
+  /// that never plays, so lines ran early/late all song).
+  Future<Item?> Function(Item song)? canonicalAudio;
+
   LyricsService(this.net, this.yt, {LyricsCache? cache}) : cache = cache ?? MemoryLyricsCache();
 
   static const _lrclib = 'https://lrclib.net/api';
@@ -97,26 +104,43 @@ class LyricsService {
   final Map<String, Future<Lyrics>> _inflight = {};
 
   /// The lyrics for [song]; two callers asking at once share one lookup.
-  Future<Lyrics> forItem(Item song, {int? durationSec}) {
-    final running = _inflight[song.id];
+  /// The duration is part of the share key: a prefetch at catalogue length
+  /// must not answer a later ask at the playing stream's real length.
+  Future<Lyrics> forItem(Item song, {int? durationSec, bool durationIsPlaying = false}) {
+    final shareKey = '${song.id}:${durationSec ?? song.durationSec ?? 0}';
+    final running = _inflight[shareKey];
     if (running != null) return running;
-    final f = _forItem(song, durationSec ?? song.durationSec).whenComplete(() {
-      _inflight.remove(song.id);
+    final f = _forItem(song, durationSec ?? song.durationSec, durationIsPlaying: durationIsPlaying).whenComplete(() {
+      _inflight.remove(shareKey);
     });
-    _inflight[song.id] = f;
+    _inflight[shareKey] = f;
     return f;
   }
 
-  Future<Lyrics> _forItem(Item song, int? durationSec) async {
+  Future<Lyrics> _forItem(Item song, int? durationSec, {bool durationIsPlaying = false}) async {
     // The person's own pick for this song wins.
     final mine = cache.read('lyc:${song.id}');
     if (mine != null) {
       final l = _decode(mine);
       if (l != null) return l;
     }
-    // "ly2": 1.4.1 picks by the length of the version that is playing; picks
-    // cached by older versions ("ly:") are not reused.
-    final key = 'ly2:${song.id}';
+    // Canonical audio cut: for a music video the player plays the official
+    // audio track, so ask/cache for THAT id and duration. An explicitly
+    // passed duration that differs from the catalogue is the playing
+    // stream's real length and wins over both.
+    Item? canonical;
+    if (canonicalAudio != null && song.kind == ItemKind.video && !song.isLocal) {
+      try {
+        canonical = await canonicalAudio!(song).timeout(const Duration(milliseconds: 2500));
+      } catch (_) {}
+    }
+    final explicit = durationSec != null && (durationIsPlaying || durationSec != song.durationSec);
+    final effectiveDuration = explicit ? durationSec : (canonical?.durationSec ?? durationSec);
+    final targetId = canonical?.id ?? song.id;
+    // "ly3": keyed by canonical id + effective duration, so the video cut
+    // and the audio cut never share timings, and a duration correction
+    // re-picks instead of serving the old version's lines forever.
+    final key = 'ly3:$targetId:${effectiveDuration ?? 0}';
     final cached = cache.read(key);
     if (cached != null) {
       final l = _decode(cached);
@@ -128,14 +152,83 @@ class LyricsService {
     // has a hard deadline (web providers that CORS/mixed-content block
     // used to leave "Loading lyrics…" up for 25 s+; Apu's video).
     final ids = activeOrder;
-    final target = durationSec != null && durationSec != song.durationSec ? Item.fromJson({...song.toJson(), 'd': durationSec}) : song;
-    final got = await _raceProviders(ids, target, durationSec);
-    var result = pickLyrics([for (var i = 0; i < ids.length; i++) (ids[i], got[i])], durationSec);
+    final base = canonical ?? song;
+    final target = Item.fromJson({...base.toJson(), 'id': targetId, 'k': ItemKind.song.name, if (effectiveDuration != null) 'd': effectiveDuration});
+    final got = await _raceProviders(ids, target, effectiveDuration);
+    var result = pickLyrics([for (var i = 0; i < ids.length; i++) (ids[i], got[i])], effectiveDuration);
+    var cacheable = result.kind != LyricsKind.none;
     if (result.kind == LyricsKind.synced && !song.isLocal && !_timedToThisUpload.contains(result.source)) {
-      result = await alignToUpload(song, result).timeout(const Duration(milliseconds: 1200), onTimeout: () => result).catchError((_) => result);
+      final aligned = await _alignCached(target, result, key);
+      result = aligned.$1;
+      // Align timed out: show the lines now, but do not cache them as
+      // final — the background align updates the cache when it lands,
+      // so the next play is shifted instead of early/late forever.
+      cacheable = cacheable && aligned.$2;
     }
-    if (result.kind != LyricsKind.none) cache.write(key, _encode(result));
+    if (cacheable) cache.write(key, _encode(result));
     return result;
+  }
+
+  /// Caption-align with a persistent shift cache. Returns the lyrics and
+  /// whether alignment is settled (cached shift, or align finished).
+  Future<(Lyrics, bool)> _alignCached(Item target, Lyrics result, String finalKey) async {
+    final alignKey = _alignKey(target, result);
+    final hit = _readAlignCache(alignKey);
+    if (hit != null) return (_applyShift(target, result, hit), true);
+    final work = alignToUpload(target, result);
+    try {
+      final done = await work.timeout(const Duration(milliseconds: 1200));
+      _writeAlignCache(alignKey, done.shiftedMs ?? 0);
+      return (done, true);
+    } catch (_) {
+      // Background: finish aligning and cache both the shift and the
+      // final lyrics, so the next play starts in sync.
+      unawaited(work.then((done) {
+        _writeAlignCache(alignKey, done.shiftedMs ?? 0);
+        cache.write(finalKey, _encode(done));
+      }).catchError((_) {}));
+      return (result, false);
+    }
+  }
+
+  String _alignKey(Item target, Lyrics l) {
+    final first = l.lines.isEmpty ? '' : l.lines.first.text;
+    final last = l.lines.isEmpty ? '' : l.lines.last.text;
+    return 'align:${target.id}:${target.durationSec ?? 0}:${l.source}:${l.lines.length}:${first.hashCode}:${last.hashCode}';
+  }
+
+  /// Cached shift in ms, or null when unknown/stale. A "no shift / no
+  /// captions" answer is trusted for a day (captions can appear later);
+  /// a real shift is permanent for that cut.
+  int? _readAlignCache(String key) {
+    try {
+      final raw = cache.read(key);
+      if (raw == null) return null;
+      final j = jsonDecode(raw) as Map;
+      final shift = (j['sh'] as num?)?.toInt();
+      final at = (j['at'] as num?)?.toInt() ?? 0;
+      if (shift == null) return null;
+      if (shift == 0 && DateTime.now().millisecondsSinceEpoch - at > const Duration(days: 1).inMilliseconds) return null;
+      return shift;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _writeAlignCache(String key, int shift) {
+    try {
+      cache.write(key, jsonEncode({'sh': shift, 'at': DateTime.now().millisecondsSinceEpoch}));
+    } catch (_) {}
+  }
+
+  Lyrics _applyShift(Item target, Lyrics l, int shift) {
+    if (shift == 0) return l;
+    return Lyrics.synced(
+      shiftLyricLines(l.lines, shift),
+      l.source,
+      durationMs: target.durationSec == null ? l.durationMs : target.durationSec! * 1000,
+      shiftedMs: shift,
+    );
   }
 
   static const _timedToThisUpload = {'Song page', 'Video captions', 'Lyrics file'};
