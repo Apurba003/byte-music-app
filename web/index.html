@@ -53,9 +53,33 @@
     });
   </script>
   <script>
-    // Byte Media Session bridge: iPhone lock screen controls + background
-    // autoplay. Dart (lib/player/media_session_bridge_web.dart) pushes
-    // metadata/position here and receives taps via window.__byteMediaAction.
+    // Byte Media Session bridge — the SINGLE owner of
+    // navigator.mediaSession on web (audio_service is not initialised on
+    // web; its web plugin overwrote these handlers/state on every
+    // broadcast, breaking the iPhone lock screen). Dart
+    // (lib/player/media_session_bridge_web.dart) pushes metadata/state
+    // here and receives taps via window.__byteMediaAction.
+    //
+    // just_audio_web creates its <audio> elements detached (not in the
+    // DOM); iOS Safari ties the lock-screen session to an element in the
+    // document, so every audio element Byte creates is put in the DOM
+    // (hidden, playsinline) before Flutter loads.
+    (function () {
+      var create = document.createElement.bind(document);
+      document.createElement = function (tag) {
+        var el = create.apply(null, arguments);
+        if (String(tag).toLowerCase() === 'audio') {
+          try {
+            el.setAttribute('playsinline', '');
+            el.setAttribute('webkit-playsinline', '');
+            el.preload = 'auto';
+            el.style.display = 'none';
+            (document.body || document.documentElement).appendChild(el);
+          } catch (e) {}
+        }
+        return el;
+      };
+    })();
     window.__byteMediaSession = (function () {
       var installed = false;
       function act(name, seek) {
@@ -71,30 +95,38 @@
           act(name, seek);
         };
       }
+      // BOTH play and pause always registered (iOS shows the button for
+      // the opposite of playbackState; a missing handler = dead button).
+      function registerHandlers() {
+        if (!('mediaSession' in navigator)) return;
+        var ms = navigator.mediaSession;
+        ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'seekforward', 'seekbackward', 'stop'].forEach(function (a) {
+          try { ms.setActionHandler(a, handler(a)); } catch (e) {}
+        });
+      }
       return {
         install: function () {
+          registerHandlers();
           if (installed) return;
           installed = true;
           document.addEventListener('visibilitychange', function () { act(document.hidden ? 'hidden' : 'visible'); });
           window.addEventListener('pageshow', function () { act('visible'); });
-          if (!('mediaSession' in navigator)) return;
-          var ms = navigator.mediaSession;
-          ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'seekforward', 'seekbackward', 'stop'].forEach(function (a) {
-            try { ms.setActionHandler(a, handler(a)); } catch (e) {}
-          });
         },
         update: function (title, artist, album, artwork, playing, position, duration, rate) {
           if (!('mediaSession' in navigator)) return;
+          // Re-register on every push: nothing else may own these.
+          registerHandlers();
           var ms = navigator.mediaSession;
           try {
             ms.metadata = new MediaMetadata({
               title: title || 'Byte', artist: artist || '', album: album || '',
-              artwork: artwork ? [{ src: artwork, sizes: '512x512' }] : []
+              artwork: artwork ? [
+                { src: artwork, sizes: '96x96' }, { src: artwork, sizes: '192x192' },
+                { src: artwork, sizes: '384x384' }, { src: artwork, sizes: '512x512' }
+              ] : []
             });
           } catch (e) {}
           try { ms.playbackState = playing ? 'playing' : 'paused'; } catch (e) {}
-          // Position state: Safari throws on rate 0 / position past the end,
-          // and a dead position bar makes iOS drop the lock-screen session.
           if (duration > 0 && isFinite(duration)) {
             var pos = Math.min(Math.max(0, position || 0), duration);
             try {
