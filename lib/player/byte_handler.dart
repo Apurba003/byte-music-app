@@ -225,6 +225,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// returning to the app, a wanted-but-silent player resumes/advances.
   bool _wantPlaying = false;
   bool get wantPlaying => _wantPlaying;
+
+  /// What the lock screen is told: playing intent, synced at once on
+  /// play/pause (tests assert this exact state).
+  bool get lockPlaying => _wantPlaying && !_userStopped;
   int _lastMediaPushMs = 0;
 
   final ByteEqualizer? equalizer;
@@ -583,7 +587,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       artist: it.artistLine,
       album: it.album ?? '',
       artwork: (art != null && art.startsWith('http')) ? art : null,
-      playing: playing,
+      // Lock screen shows the listener's intent, synced instantly:
+      // playing (or loading the next song to play) = 'playing', hand
+      // pause/stop/queue-end = 'paused'. Deck-reported playing lags and
+      // flips during buffering/hand-off, which showed the wrong button.
+      playing: lockPlaying,
       positionSeconds: position.inMilliseconds / 1000,
       durationSeconds:
           (duration?.inMilliseconds ?? (it.durationSec ?? 0) * 1000) / 1000,
@@ -1191,6 +1199,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> play() async {
     if (current.value == null) return;
     _wantPlaying = true;
+    _userStopped = false;
+    _pushMediaSession(force: true); // lock screen: playing, at once
     if (remote != null) return remote!.remotePlay();
     // Play while a tapped song is still fetching: it starts the moment it
     // is ready — never resume the old song sitting in the deck (2.0.4 QA).
@@ -1249,6 +1259,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   @override
   Future<void> pause() async {
     _wantPlaying = false;
+    _pushMediaSession(force: true); // lock screen: paused, at once
     if (remote != null) return remote!.remotePause();
     if (_holdGap()) return;
     // Pause while a tapped song is still fetching: it loads paused
@@ -1274,6 +1285,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   @override
   Future<void> stop() async {
     _wantPlaying = false;
+    _pushMediaSession(force: true);
     _userStopped =
         true; // 1.4.5: only Stop (or a swipe) takes the notification away
     _loadToken++; // cancel any in-flight recovery/skip: Stop means stop (2.0)
@@ -2601,6 +2613,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (left <= 0) {
       sleep.value = (SleepMode.off, null);
       _holdGap();
+      _wantPlaying = false; // sleep pause is a real pause on the lock screen
+      _pushMediaSession(force: true);
       _cur.pause().then((_) => _cur.setVolume(_gainFor(current.value)));
     } else if (left < 10000) {
       _cur.setVolume(sleepFadeVolume(left) * _gainFor(current.value));
