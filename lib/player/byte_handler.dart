@@ -149,6 +149,18 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   RemoteOutput? remote;
   Timer? _remoteTick;
   final ValueNotifier<AudioStream?> currentStream = ValueNotifier(null);
+
+  /// Stream info by song id, remembered when a source is resolved so a
+  /// prepared/crossfaded start can publish it. The web path never set
+  /// [currentStream] at all, so Stats-for-nerds showed "Loading stream…"
+  /// forever while the song played (Apu's video, 18 Dec).
+  final Map<String, AudioStream> _streamFor = {};
+
+  void _noteStream(Item it, AudioStream s) {
+    _streamFor[it.id] = s;
+    if (_streamFor.length > 40) _streamFor.remove(_streamFor.keys.first);
+    if (identical(it, current.value) || it.id == current.value?.id) currentStream.value = s;
+  }
   final ValueNotifier<(SleepMode, DateTime?)> sleep = ValueNotifier((SleepMode.off, null));
 
   late AudioPlayer _cur;
@@ -487,10 +499,39 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _gains[it.id] = 1.0;
       try {
         final direct = await webFallbackUrl?.call(it, q).timeout(const Duration(seconds: 6));
-        if (direct != null) return AudioSource.uri(direct);
+        if (direct != null) {
+          // Publish stream info like the Android resolver does, or the
+          // player line stays on "Loading stream…" while playing.
+          _noteStream(
+            it,
+            AudioStream(
+              itag: 0,
+              url: direct.toString(),
+              mime: 'audio/mp4; codecs="mp4a.40.2"',
+              bitrate: switch (q) { AudioQuality.low => 96000, AudioQuality.normal => 160000, AudioQuality.high => 320000 },
+              durationMs: it.durationSec == null ? null : it.durationSec! * 1000,
+              expiresAt: DateTime.now().add(const Duration(days: 3)),
+              client: 'Web',
+            ),
+          );
+          return AudioSource.uri(direct);
+        }
       } catch (_) {}
       final id = it.kind == ItemKind.video ? await _officialAudioId(it.id) : it.id;
-      return AudioSource.uri(webPlayUrl!(id, q));
+      final proxy = webPlayUrl!(id, q);
+      _noteStream(
+        it,
+        AudioStream(
+          itag: 0,
+          url: proxy.toString(),
+          mime: 'audio/mp4; codecs="mp4a.40.2"',
+          bitrate: q == AudioQuality.low ? 96000 : 160000,
+          durationMs: it.durationSec == null ? null : it.durationSec! * 1000,
+          expiresAt: DateTime.now().add(const Duration(hours: 6)),
+          client: 'Byte web',
+        ),
+      );
+      return AudioSource.uri(proxy);
     }
     final AudioStream s;
     try {
@@ -503,7 +544,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (hasDl) return AudioSource.uri(Uri.file(dl.path));
       rethrow;
     }
-    if (identical(it, current.value) || it.id == current.value?.id) currentStream.value = s;
+    _noteStream(it, s);
     final an = _automixOn ? automix!.analysisOf(it.id) : null;
     _gains[it.id] = _normalizeNow ? (an != null ? loudnessGain(an.loudnessDb) : normalisationGain(s.loudnessDb)) : 1.0;
     // Each client's stream must be fetched with that client's own user agent:
@@ -1155,6 +1196,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _stallSince = null;
     error.value = null;
     loading.value = true; // instant feedback on tap (2.0.3)
+    currentStream.value = null; // never show the previous song's stream
     current.value = it;
     sessionSeen.add(it.id);
     if (it.isOnPhone) unawaited(AudioFormats.of(it.id.substring(6))); // the real format, for the badge
@@ -1193,6 +1235,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (token != _loadToken) return;
       await _cur.setSpeed(settings.speed);
       if (token != _loadToken) return;
+      currentStream.value = _preparedStream ?? _streamFor[it.id];
       _startLoaded(token);
       loading.value = false;
       _broadcast(_cur);
@@ -1802,7 +1845,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await _load(_idle, src, preload: true, initialPosition: from == null || from <= 0 ? null : Duration(milliseconds: from));
       _idleFrom = from ?? 0;
       _preparedAt = DateTime.now();
-      _preparedStream = resolver.cached(next.id);
+      _preparedStream = _streamFor[next.id] ?? resolver.cached(next.id);
       await _idle.setVolume(0);
       await _idle.setSpeed(settings.speed);
       _preparedOnIdle = next;
@@ -1834,7 +1877,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _publishArt(incoming);
     if (settings.saveHistory) unawaited(library.addHistory(incoming));
     _automixKick(incoming);
-    currentStream.value = null;
+    currentStream.value = _preparedStream ?? _streamFor[incoming.id];
     final incomingDeck = _cur;
     unawaited(incomingDeck.setVolume(0));
     final from = plan?.incomingFromMs ?? 0;
