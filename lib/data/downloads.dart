@@ -58,12 +58,18 @@ class Downloads extends ChangeNotifier {
     return d;
   }
 
-  void enqueue(Iterable<Item> items) {
+  /// Queues [items] and returns how many were newly queued. Already
+  /// downloaded, queued, running and (on the web, where there is no
+  /// library record) finished-this-session songs are skipped, so tapping
+  /// Download all again does not re-download everything.
+  int enqueue(Iterable<Item> items) {
+    var queued = 0;
     for (final it in items) {
       if (!it.isPlayable || it.isLocal || library.isDownloaded(it.id)) continue;
       final t = tasks[it.id];
-      if (t != null && (t.state == DlState.queued || t.state == DlState.running)) continue;
+      if (t != null && t.state != DlState.failed) continue;
       tasks[it.id] = DlTask(it);
+      queued++;
     }
     notifyListeners();
     if (kIsWeb) {
@@ -71,6 +77,7 @@ class Downloads extends ChangeNotifier {
     } else {
       _pump();
     }
+    return queued;
   }
 
   /// Web download-all: one file at a time through the browser, skipping
@@ -121,9 +128,9 @@ class Downloads extends ChangeNotifier {
 
   /// Downloads every song of a Byte playlist and remembers it, so new songs
   /// download too when "Keep downloaded playlists updated" is on.
-  Future<void> downloadPlaylist(String playlistId, List<Item> items) async {
+  Future<int> downloadPlaylist(String playlistId, List<Item> items) async {
     await library.setPlaylistDownloaded(playlistId, true);
-    enqueue(items);
+    return enqueue(items);
   }
 
   /// New songs in downloaded playlists (after a sync or an edit).

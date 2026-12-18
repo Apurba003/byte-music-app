@@ -185,8 +185,15 @@ class Library extends ChangeNotifier {
 
   Future<void> deletePlaylist(String id) async {
     await _playlists.delete(id);
+    // Leave no trace in the synced lists either, or the pin/order/
+    // downloaded flag of a deleted playlist travels forever.
     final order = ((_misc.get('playlist_order') as List?)?.cast<String>() ?? <String>[])..remove(id);
     await _misc.put('playlist_order', order);
+    if (isPinned(id)) await setPinned(id, false);
+    if (downloadedPlaylists.contains(id)) await setPlaylistDownloaded(id, false);
+    if (playlistPlayed.containsKey(id)) {
+      await _misc.put('playlist_played', {...playlistPlayed}..remove(id));
+    }
     notifyListeners();
   }
 
@@ -215,7 +222,7 @@ class Library extends ChangeNotifier {
 
   Future<void> reorderPlaylistItem(String id, int from, int to) async {
     final p = playlist(id);
-    if (p == null) return;
+    if (p == null || from < 0 || from >= p.items.length) return;
     final it = p.items.removeAt(from);
     p.items.insert(to.clamp(0, p.items.length), it);
     await savePlaylist(p);
@@ -223,6 +230,7 @@ class Library extends ChangeNotifier {
 
   Future<void> reorderPlaylists(int from, int to) async {
     final ids = playlists.map((p) => p.id).toList();
+    if (from < 0 || from >= ids.length) return;
     final id = ids.removeAt(from);
     ids.insert(to.clamp(0, ids.length), id);
     await _misc.put('playlist_order', ids);

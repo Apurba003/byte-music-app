@@ -269,7 +269,25 @@ class CloudSync extends ChangeNotifier {
   };
 
   /// Settings that belong to this phone (its hardware, its id), not to the person.
-  static const deviceSettings = {'deviceId', 'firstSeen', 'qBest13', 'usbDac', 'bitPerfect', 'highPerf', 'automixPerf', 'djTabSeen'};
+  /// ltSaved is this device's party session; downloadDir/appIcon/lockPlayer
+  /// and the classic equalizer only mean something on the phone that set them.
+  static const deviceSettings = {
+    'deviceId',
+    'firstSeen',
+    'qBest13',
+    'usbDac',
+    'bitPerfect',
+    'highPerf',
+    'automixPerf',
+    'djTabSeen',
+    'ltSaved',
+    'downloadDir',
+    'appIcon',
+    'lockPlayer',
+    'eqOn',
+    'eqPreset',
+    'eqBands',
+  };
 
   /// Lists merged (not replaced) the first time a device joins.
   static const unionKeys = {'searches', 'pinned_playlists', 'playlist_order', 'recentItems', 'later', 'podcasts', 'dl_playlists'};
