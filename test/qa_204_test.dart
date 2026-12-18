@@ -202,4 +202,19 @@ void main() {
     expect(p.currentStream.value, isNotNull);
     expect(p.currentStream.value!.url, contains('qaCCCCCCCC3'));
   });
+
+  test('2.0.7: next song actually switches audio and position resets to 0', () async {
+    await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2', sec: 180)]);
+    await until(() => playingId('qaAAAAAAAA1'));
+    await p.seek(const Duration(seconds: 33));
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await p.skipToNext();
+    await until(() => playingId('qaBBBBBBBB2'));
+    expect(playingId('qaAAAAAAAA1'), isFalse, reason: 'old deck must not keep sounding');
+    expect(p.current.value!.id, 'qaBBBBBBBB2');
+    expect(p.position, lessThan(const Duration(seconds: 3)), reason: 'no 0:33 carry-over');
+    expect(p.clock.nowMs, lessThan(3000));
+    expect(p.duration, const Duration(seconds: 180));
+    expect(p.loading.value, isFalse);
+  });
 }

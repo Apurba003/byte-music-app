@@ -80,4 +80,31 @@ void main() {
     expect(cleanTitle('Plain'), 'Plain');
     expect(cleanArtist('Shashwat Sachdev, Arijit Singh & Armaan Khan'), 'Shashwat Sachdev');
   });
+
+  test('2.0.7: slow providers hit the deadline, never infinite Loading', () async {
+    final net = FakeNet((r, b) async {
+      await Future<void>.delayed(const Duration(seconds: 30));
+      return null;
+    });
+    final svc = LyricsService(net, InnerTube(net))..lookupDeadline = const Duration(milliseconds: 300);
+    final sw = Stopwatch()..start();
+    final l = await svc.forItem(song);
+    expect(l.kind, LyricsKind.none);
+    expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+  });
+
+  test('2.0.7: good synced lyrics win early without waiting for slow sources', () async {
+    final net = FakeNet((r, b) async {
+      if (r.url.host == 'lrclib.net' && r.url.path == '/api/get') {
+        return jsonRes({'syncedLyrics': '[00:01.00]fast line', 'duration': 262});
+      }
+      await Future<void>.delayed(const Duration(seconds: 30));
+      return null;
+    });
+    final svc = LyricsService(net, InnerTube(net))..lookupDeadline = const Duration(seconds: 5);
+    final sw = Stopwatch()..start();
+    final l = await svc.forItem(song);
+    expect(l.kind, LyricsKind.synced);
+    expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+  });
 }
