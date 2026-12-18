@@ -257,13 +257,13 @@ void main() {
     final pkgs = jsonDecode(File('.dart_tool/package_config.json').readAsStringSync()) as Map;
     final as = (pkgs['packages'] as List).cast<Map>().firstWhere((e) => e['name'] == 'audio_service');
     // 1.4.5: audio_service is a local package now (packages/audio_service: rootUri relative to .dart_tool/)
-    final root = Uri.directory('${Directory.current.path}/.dart_tool/').resolve(as['rootUri'] as String).toFilePath();
-    final java = File('$root/android/src/main/java/com/ryanheise/audioservice/AudioService.java');
+    final root = File('.dart_tool/package_config.json').absolute.parent.uri.resolve(as['rootUri'] as String).toFilePath();
+    final java = File([root, 'android', 'src', 'main', 'java', 'com', 'ryanheise', 'audioservice', 'AudioService.java'].join(Platform.pathSeparator));
     expect(java.existsSync(), isTrue); expect(java.readAsStringSync(), contains('setVisibility(NotificationCompat.VISIBILITY_PUBLIC)'));
   });
 
   test('Byte\'s own lock-screen player draws the same picture file', () {
-    final f = File('${dir.path}/x.png')..writeAsBytesSync(sq1080);
+    final f = File('${dir.path}${Platform.pathSeparator}x.png')..writeAsBytesSync(sq1080);
     final img = defaultLockImage(Uri.file(f.path).toString());
     expect(img, isA<FileImage>());
     expect((img as FileImage).file.path, f.path);

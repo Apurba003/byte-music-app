@@ -40,7 +40,7 @@ void main() {
 
   test('no other app or vendor name in any on-screen text (log-in / import labels excepted)', () {
     final found = <String>[];
-    for (final f in Directory('lib').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart') && !loginScreens.contains(f.path))) {
+    for (final f in Directory('lib').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart') && !loginScreens.contains(f.path.replaceAll('\\', '/')))) {
       final lines = f.readAsLinesSync();
       for (var i = 0; i < lines.length; i++) {
         final t = lines[i].trimLeft();

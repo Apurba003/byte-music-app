@@ -5,6 +5,8 @@
 // the progress bar moved. Windows now never gets a chain; a player that still
 // refuses one turns the filters off and keeps the sound. Also: the output
 // label on a computer says "This computer", not "Apurba's Phone".
+import 'dart:io';
+
 import 'package:byte/audiolab/audio_lab.dart';
 import 'package:byte/audiolab/desktop_sound_backend.dart';
 import 'package:byte/audiolab/mpv_filters.dart';
@@ -76,7 +78,7 @@ void main() {
 
   test('the default is no filters on Windows, filters on Linux', () {
     // The rule itself (Platform is the host here): Windows never.
-    expect(ByteDesktopAudio.defaultFiltersSupported(), isTrue); // the test host is Linux
+    expect(ByteDesktopAudio.defaultFiltersSupported(), !Platform.isWindows);
   });
 
   group('output label', () {
