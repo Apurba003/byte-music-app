@@ -81,6 +81,19 @@ class MediaSessionBridge {
     }
   }
 
+  /// Synchronous localStorage mirror of the resume point: Hive writes
+  /// (IndexedDB) may not flush when iOS kills the tab/PWA, localStorage
+  /// writes land before pagehide returns (Apu: web app close karte hi
+  /// gaana band — reopen par wahi gaana/spot/queue wapas aana chahiye).
+  static void saveResume(String json) {
+    try { _js?.callMethod<JSAny?>('saveResume'.toJS, json.toJS); } catch (_) {}
+  }
+  static String? loadResume() {
+    try {
+      final v = _js?.callMethod<JSAny?>('loadResume'.toJS);
+      return (v != null && v.isA<JSString>()) ? (v as JSString).toDart : null;
+    } catch (_) { return null; }
+  }
   static void update({
     required String title,
     required String artist,

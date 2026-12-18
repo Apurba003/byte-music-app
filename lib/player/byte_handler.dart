@@ -549,6 +549,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       case 'visible':
         _resumeIfWanted();
       case 'hidden':
+        // Lock screen / home / tab closing: save song+spot+queue NOW
+        // (synchronous localStorage mirror on web) so reopening after
+        // iOS kills the page resumes exactly here.
+        saveResumePoint();
         // Going to the lock screen: make sure the next song is already
         // resolved + buffering while the page is still awake.
         _prefetchNextWeb();
@@ -2837,16 +2841,23 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Writes the queue, the song and its spot (Byte may be closed any time).
   void saveResumePoint() {
     final it = current.value;
-    if (it == null || _restoredAt != null) return;
+    if (it == null) return;
     try {
       final r = ResumePoint.of(
         queueModel.playOrder,
         queueModel.position,
-        positionMs: inGap ? 0 : _cur.position.inMilliseconds,
+        // The clock/position getter, not the raw deck: during loading,
+        // gap or a restored-but-unloaded song the deck holds the old
+        // song (or 0) and would save the wrong spot.
+        positionMs: inGap ? 0 : position.inMilliseconds,
         from: playingFrom.value,
       );
-      if (r != null)
-        unawaited(library.put(resumeKey, r.encode()).catchError((Object _) {}));
+      if (r == null) return;
+      final encoded = r.encode();
+      // Web: synchronous localStorage first — IndexedDB (Hive) may not
+      // flush before iOS kills a closed tab/PWA.
+      if (webLockMode) MediaSessionBridge.saveResume(encoded);
+      unawaited(library.put(resumeKey, encoded).catchError((Object _) {}));
     } catch (_) {}
   }
 
@@ -2855,20 +2866,39 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// until Play).
   Future<bool> restoreLast() async {
     if (current.value != null || remote != null) return false;
-    final r = ResumePoint.decode(library.get(resumeKey));
+    // Newest copy wins: localStorage (written synchronously on close)
+    // vs Hive (may lag a few seconds / miss the final save on web).
+    final fromHive = ResumePoint.decode(library.get(resumeKey));
+    final fromWeb = webLockMode
+        ? ResumePoint.decode(MediaSessionBridge.loadResume())
+        : null;
+    final r = (fromWeb != null &&
+            (fromHive == null || fromWeb.savedAt.isAfter(fromHive.savedAt)))
+        ? fromWeb
+        : fromHive;
     if (r == null || r.items.isEmpty) return false;
+    // Keep the SAME song current after dropping unplayable entries
+    // (clamping the raw index landed on a different song).
+    final wantedId = r.item.id;
     final playable = r.items.where((i) => i.isPlayable).toList();
     if (playable.isEmpty) return false;
-    final at = r.index.clamp(0, playable.length - 1);
+    var at = playable.indexWhere((i) => i.id == wantedId);
+    if (at < 0) at = r.index.clamp(0, playable.length - 1);
     queueModel.load(playable, start: at, shuffle: false);
     final it = queueModel.current;
     if (it == null) return false;
     _userStopped = false;
-    _restoredAt = Duration(milliseconds: r.positionMs);
+    // Saved in the last seconds of the song: reopening at the very end
+    // would instantly skip; restart that song instead.
+    final durMs = (it.durationSec ?? 0) * 1000;
+    final posMs = (durMs > 0 && r.positionMs > durMs - 3000)
+        ? 0
+        : r.positionMs;
+    _restoredAt = Duration(milliseconds: posMs);
     playingFrom.value = r.from;
     current.value = it;
     _queueChanged();
-    clock.set(r.positionMs, playing: false);
+    clock.set(posMs, playing: false);
     _publish(mediaItemFor(it));
     _publishArt(it);
     _broadcast(_cur);

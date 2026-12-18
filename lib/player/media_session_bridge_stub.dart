@@ -8,6 +8,9 @@ class MediaSessionBridge {
 
   /// Queued lock-screen actions not yet consumed (web only).
   static List<({String action, double? seek})> drain() => const [];
+  /// Synchronous resume mirror (web localStorage); no-op elsewhere.
+  static void saveResume(String json) {}
+  static String? loadResume() => null;
   static void update({
     required String title,
     required String artist,
