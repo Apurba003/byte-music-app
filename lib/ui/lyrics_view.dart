@@ -143,7 +143,7 @@ class _LyricsPaneState extends State<LyricsPane> {
     try {
       // Never leave the pane spinning, but don't discard slow-but-valid
       // native lyrics: service deadline is 8 s web / 12 s native + align.
-      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(Duration(seconds: kIsWeb ? 10 : 14));
+      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it), durationIsPlaying: true).timeout(Duration(seconds: kIsWeb ? 10 : 14));
     } catch (_) {
       l = const Lyrics.none();
     }
@@ -432,13 +432,18 @@ List<LyricWord> _romanWords(List<LyricWord> ws) {
 /// length, which can differ from the catalogue's by an intro or an edit).
 int? playingDurationSec(Item it) {
   try {
-    // The catalogue's length is the upload's own; the stream's is only
-    // needed when the catalogue has none (some local files, shared links).
-    if (it.durationSec != null) return it.durationSec;
     final p = Services.i.player;
-    if (p.current.value?.id != it.id) return it.durationSec;
-    final d = p.duration;
-    return d == null || d.inSeconds <= 0 ? it.durationSec : d.inSeconds;
+    // The playing stream's own length wins (2.0.14): a music video plays
+    // its canonical audio cut and web plays the catalogue cut, both of
+    // which can differ from the catalogue duration by an intro/edit.
+    // Lyrics picked for the catalogue length drift all song.
+    if (p.current.value?.id == it.id) {
+      final d = p.duration;
+      // Unknown yet: say so, so lyrics fall back to the canonical audio
+      // duration instead of treating the catalogue length as playing.
+      return d == null || d.inSeconds <= 0 ? null : d.inSeconds;
+    }
+    return it.durationSec;
   } catch (_) {
     return it.durationSec;
   }
