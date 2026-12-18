@@ -164,13 +164,21 @@ void main() {
     expect(() => parseLibraryMessage(LibService.deezer, {'ok': false, 'retry': true, 'error': 'The page changed'}), throwsA(isA<LibProblem>().having((e) => e.retry, 'retry', isTrue)));
   });
 
-  test('source labels for each app', () {
+  test('source labels for each app', () async {
     expect(importSourceLabel('spotify:x'), 'Spotify');
     expect(importSourceLabel('account:VL123'), 'YouTube Music');
     expect(importSourceLabel('soundcloud:9'), 'SoundCloud');
     expect(importSourceLabel(null), isNull);
     expect(importSourceLabel('pl_123'), isNull);
-    expect(matched, greaterThan(0));
+    // Self-contained: don't rely on an earlier test in this file having
+    // run the matcher first (test order isn't guaranteed on every host —
+    // Windows CI ran this with matched still 0).
+    final before = matched;
+    await sync.importSnapshot(
+      LibService.spotify,
+      LibSnapshot('A', [t('Label Check Unique Song')], const []),
+    );
+    expect(matched, greaterThan(before));
   });
   testWidgets('Home: imported playlists from every app + Liked songs are the FIRST row; tap opens only (no autoplay)', (tester) async {
     // nothing imported yet: no row at all
