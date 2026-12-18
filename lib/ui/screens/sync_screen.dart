@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:supabase/supabase.dart' show AuthException;
 
 import '../../data/cloud_sync.dart';
+import '../../data/downloads.dart' show DlState;
 import '../../services.dart';
 import '../page.dart';
 import 'login_screen.dart';
@@ -93,7 +94,7 @@ class _SyncScreenState extends State<SyncScreen> {
   Widget build(BuildContext context) {
     final s = Services.i;
     return ListenableBuilder(
-      listenable: Listenable.merge([s.cloud, s.sync, s.sync.remoteNow, s.account]),
+      listenable: Listenable.merge([s.cloud, s.sync, s.sync.remoteNow, s.account, s.downloads]),
       builder: (context, _) => SubPage(capWidth: true, 
         title: 'Byte account & sync',
         showProfile: false,
@@ -286,7 +287,9 @@ class _SyncScreenState extends State<SyncScreen> {
     final p = BytePalette.of(context);
     final (icon, line) = syncStatusLine(sync);
     final now = sync.remoteNow.value;
-    final others = sync.otherDownloads.values.where((i) => !s.library.isDownloaded(i.id)).toList();
+    // On the web a finished download has no library record, so the task
+    // state is what stops the row offering the same songs again.
+    final others = sync.otherDownloads.values.where((i) => !s.library.isDownloaded(i.id) && s.downloads.task(i.id)?.state != DlState.done).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -328,8 +331,8 @@ class _SyncScreenState extends State<SyncScreen> {
                 subtitle: others.take(3).map((i) => i.title).join(', '),
                 enabled: s.downloads.supported,
                 onTap: () {
-                  s.downloads.enqueue(others);
-                  toast(context, 'Downloading ${others.length} songs');
+                  final n = s.downloads.enqueue(others);
+                  toast(context, n == 0 ? 'Already downloading' : 'Downloading $n song${n == 1 ? '' : 's'}');
                 },
               ),
             ],

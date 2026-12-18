@@ -277,27 +277,32 @@ class DownloadSettingsScreen extends StatelessWidget {
               chevron: true,
               onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const QualityScreen(download: true))),
             ),
-            _switchRow(
-              Icons.wifi_rounded,
-              'Download on Wi-Fi only',
-              'Downloads wait until you are on Wi-Fi',
-              st.downloadWifiOnly,
-              (v) => st.downloadWifiOnly = v,
-            ),
-            _switchRow(
-              Icons.ios_share_rounded,
-              'Export compatible downloads',
-              'Names new downloads "Artist - Title.m4a" with tags and cover, so other music apps show them properly',
-              st.compatibleDownloads,
-              (v) => st.compatibleDownloads = v,
-            ),
-            _switchRow(
-              Icons.playlist_add_check_rounded,
-              'Keep downloaded playlists updated',
-              'New songs added to a downloaded playlist download by themselves',
-              st.keepPlaylistsUpdated,
-              (v) => st.keepPlaylistsUpdated = v,
-            ),
+            // The switches below only steer the phone app's own library
+            // downloads; web downloads go to the browser's Downloads.
+            if (!onWeb)
+              _switchRow(
+                Icons.wifi_rounded,
+                'Download on Wi-Fi only',
+                'Downloads wait until you are on Wi-Fi',
+                st.downloadWifiOnly,
+                (v) => st.downloadWifiOnly = v,
+              ),
+            if (!onWeb)
+              _switchRow(
+                Icons.ios_share_rounded,
+                'Export compatible downloads',
+                'Names new downloads "Artist - Title.m4a" with tags and cover, so other music apps show them properly',
+                st.compatibleDownloads,
+                (v) => st.compatibleDownloads = v,
+              ),
+            if (!onWeb)
+              _switchRow(
+                Icons.playlist_add_check_rounded,
+                'Keep downloaded playlists updated',
+                'New songs added to a downloaded playlist download by themselves',
+                st.keepPlaylistsUpdated,
+                (v) => st.keepPlaylistsUpdated = v,
+              ),
             if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
               GroupRow(
                 icon: Icons.folder_outlined,
@@ -322,12 +327,14 @@ class DownloadSettingsScreen extends StatelessWidget {
               ),
           ],
         ),
-        const SizedBox(height: 22),
-        GroupCard(
-          children: [
-            GroupRow(
-              icon: Icons.download_done_rounded,
-              title: 'Downloaded songs',
+        if (onWeb) _note(context, 'Songs you download here go to your browser\'s Downloads folder, named "Artist - Title.m4a".'),
+        if (!onWeb) const SizedBox(height: 22),
+        if (!onWeb)
+          GroupCard(
+            children: [
+              GroupRow(
+                icon: Icons.download_done_rounded,
+                title: 'Downloaded songs',
               subtitle: '${s.library.downloads.length} songs · ${(s.downloads.totalBytes / 1048576).toStringAsFixed(1)} MB',
               chevron: true,
               onTap: () => pushPage(context, const DownloadsScreen()),
@@ -534,6 +541,9 @@ class PlaybackScreen extends StatelessWidget {
       children: (context) {
         final p = BytePalette.of(context);
         final cf = st.crossfadeSeconds;
+        // Automix needs the phone's decoder; on the web it never runs, so
+        // it must not block the crossfade slider there.
+        final automixHere = st.automix && !onWeb;
         final info = s.route.info;
         final usb = info.outputType == 'usb';
         final rate = '${((info.sampleRate ?? 48000) / 1000).toStringAsFixed(1)} kHz';
@@ -602,9 +612,9 @@ class PlaybackScreen extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text('Crossfade', style: BT.body.copyWith(color: st.automix ? p.secondary : p.label)),
+                              Text('Crossfade', style: BT.body.copyWith(color: automixHere ? p.secondary : p.label)),
                               Text(
-                                st.automix ? 'Automix is on: a short pause between songs' : 'Blends one song into the next',
+                                automixHere ? 'Automix is on: a short pause between songs' : 'Blends one song into the next',
                                 style: BT.sub.copyWith(color: p.secondary),
                               ),
                             ],
@@ -621,24 +631,26 @@ class PlaybackScreen extends StatelessWidget {
                         max: 12,
                         divisions: 12,
                         label: cf == 0 ? 'Off' : '${cf.round()} s',
-                        onChanged: st.automix ? null : (v) => st.crossfadeSeconds = v,
+                        onChanged: automixHere ? null : (v) => st.crossfadeSeconds = v,
                       ),
                     ),
                   ],
                 ),
               ),
-              GroupRow(
-                icon: Icons.auto_awesome_rounded,
-                title: 'Automix',
+              if (!onWeb)
+                GroupRow(
+                  icon: Icons.auto_awesome_rounded,
+                  title: 'Automix',
                 badge: const Badge2('BETA'),
                 subtitle: 'Matched loudness, a short pause between songs',
                 value: !st.automix ? 'Off' : (st.automixSmart ? 'Smart' : 'Simple'),
                 chevron: true,
                 onTap: () => pushPage(context, const AutomixScreen()),
               ),
-              GroupRow(
-                icon: Icons.memory_rounded,
-                title: 'Automix performance',
+              if (!onWeb)
+                GroupRow(
+                  icon: Icons.memory_rounded,
+                  title: 'Automix performance',
                 subtitle: const [
                   'Battery saver: only songs on your phone are analysed',
                   'Balanced: the next song is prepared',
@@ -1329,24 +1341,30 @@ class _StorageScreenState extends State<StorageScreen> {
       title: 'Storage',
       extra: s.library,
       children: (context) => [
+        // On the web there are no library downloads or temp files to
+        // measure (browser downloads live in the browser), and no song
+        // cache; only the picture/lyrics caches below are real.
+        if (!onWeb)
+          GroupCard(
+            children: [
+              GroupRow(icon: Icons.download_done_rounded, title: 'Downloads', value: _mb(s.downloads.totalBytes)),
+              GroupRow(icon: Icons.image_outlined, title: 'Temporary files', value: cacheBytes == null ? '…' : _mb(cacheBytes!)),
+            ],
+          ),
+        GroupLabel(onWeb ? 'Cache' : 'Song cache'),
         GroupCard(
           children: [
-            GroupRow(icon: Icons.download_done_rounded, title: 'Downloads', value: _mb(s.downloads.totalBytes)),
-            GroupRow(icon: Icons.image_outlined, title: 'Temporary files', value: cacheBytes == null ? '…' : _mb(cacheBytes!)),
-          ],
-        ),
-        const GroupLabel('Song cache'),
-        GroupCard(
-          children: [
-            GroupRow(
-              key: const ValueKey('song-cache-folder'),
+            if (!onWeb)
+              GroupRow(
+                key: const ValueKey('song-cache-folder'),
               icon: Icons.folder_outlined,
               title: 'Cached songs folder',
               subtitle: songDir ?? 'Songs saved for smooth blends',
               value: songBytes == null ? '…' : _mb(songBytes!),
             ),
-            GroupRow(
-              key: const ValueKey('song-cache-limit'),
+            if (!onWeb)
+              GroupRow(
+                key: const ValueKey('song-cache-limit'),
               icon: Icons.data_usage_rounded,
               title: 'Song cache limit',
               value: s.settings.songCacheMb >= 1000 ? '${s.settings.songCacheMb ~/ 1000} GB' : '${s.settings.songCacheMb} MB',
@@ -1376,8 +1394,9 @@ class _StorageScreenState extends State<StorageScreen> {
                 await _measure();
               },
             ),
-            GroupRow(
-              key: const ValueKey('clear-song-cache'),
+            if (!onWeb)
+              GroupRow(
+                key: const ValueKey('clear-song-cache'),
               icon: Icons.music_off_outlined,
               title: 'Clear song cache',
               onTap: () async {
@@ -1555,13 +1574,23 @@ class YourDataScreen extends StatelessWidget {
               subtitle: 'Settings, library and listening history, as one JSON file',
               onTap: () async {
                 try {
-                  final f = await exportBackup();
-                  await SharePlus.instance.share(
-                    ShareParams(
-                      files: [XFile(f.path, mimeType: 'application/json')],
-                      subject: 'Byte backup',
-                    ),
-                  );
+                  // The web has no temp folder to write the backup into;
+                  // hand the bytes over directly (share_plus downloads
+                  // the file when the browser has no share sheet).
+                  final XFile file;
+                  if (kIsWeb) {
+                    final d = DateTime.now();
+                    String two(int n) => n.toString().padLeft(2, '0');
+                    file = XFile.fromData(
+                      utf8.encode(await backupJson()),
+                      name: 'Byte-backup-${d.year}-${two(d.month)}-${two(d.day)}.json',
+                      mimeType: 'application/json',
+                    );
+                  } else {
+                    final f = await exportBackup();
+                    file = XFile(f.path, mimeType: 'application/json');
+                  }
+                  await SharePlus.instance.share(ShareParams(files: [file], subject: 'Byte backup'));
                 } catch (_) {
                   if (context.mounted) toast(context, 'Couldn\'t make the backup file');
                 }
@@ -1642,13 +1671,14 @@ class MiscScreen extends StatelessWidget {
               st.noRepeatInSession,
               (v) => st.noRepeatInSession = v,
             ),
-            _switchRow(
-              Icons.close_rounded,
-              'Stop music on close from recents',
-              'Stops playback when Byte is swiped away from recent apps',
-              st.stopOnClose,
-              (v) => st.stopOnClose = v,
-            ),
+            if (!onWeb)
+              _switchRow(
+                Icons.close_rounded,
+                'Stop music on close from recents',
+                'Stops playback when Byte is swiped away from recent apps',
+                st.stopOnClose,
+                (v) => st.stopOnClose = v,
+              ),
             _switchRow(Icons.volume_off_outlined, 'Hide volume bar', 'Hides the volume slider in the player', st.hideVolumeBar, (v) => st.hideVolumeBar = v),
             _switchRow(
               Icons.people_outline_rounded,
@@ -1657,13 +1687,14 @@ class MiscScreen extends StatelessWidget {
               st.showListenTogetherButton,
               (v) => st.showListenTogetherButton = v,
             ),
-            _switchRow(
-              Icons.fullscreen_exit_rounded,
-              'Hide status bar in player',
-              'More room for the cover and lyrics',
-              st.hideStatusBarInPlayer,
-              (v) => st.hideStatusBarInPlayer = v,
-            ),
+            if (!onWeb)
+              _switchRow(
+                Icons.fullscreen_exit_rounded,
+                'Hide status bar in player',
+                'More room for the cover and lyrics',
+                st.hideStatusBarInPlayer,
+                (v) => st.hideStatusBarInPlayer = v,
+              ),
             _switchRow(
               Icons.history_toggle_off_rounded,
               'Show queue history',

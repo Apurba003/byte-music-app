@@ -32,8 +32,8 @@ class PlaylistScreen extends StatelessWidget {
                       final n = await promptText(context, title: 'Rename playlist', initial: p.name);
                       if (n != null) await lib.renamePlaylist(id, n);
                     case 'download':
-                      await Services.i.downloads.downloadPlaylist(id, items);
-                      if (context.mounted) toast(context, 'Downloading ${songCount(items.length)}');
+                      final n = await Services.i.downloads.downloadPlaylist(id, items);
+                      if (context.mounted) toast(context, n == 0 ? 'All songs are already downloaded' : 'Downloading ${songCount(n)}');
                     case 'pin':
                       final on = !lib.isPinned(id);
                       await lib.setPinned(id, on);

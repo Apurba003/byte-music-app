@@ -208,11 +208,15 @@ class SearchScreenState extends State<SearchScreen> with AutomaticKeepAliveClien
                             icon: Icon(Icons.cancel_rounded, color: p.tertiary, size: 20),
                             onPressed: () {
                               ctrl.clear();
+                              _debounce?.cancel();
+                              _req++; // an in-flight search must not land after the clear
                               setState(() {
                                 suggestions = [];
                                 submitted = null;
                                 results = null;
                                 shelves = null;
+                                loading = false;
+                                failed = false;
                               });
                               focus.requestFocus();
                             },

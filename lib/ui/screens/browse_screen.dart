@@ -190,8 +190,8 @@ class _BrowseScreenState extends State<BrowseScreen> {
                           onPressed: playable.isEmpty
                               ? null
                               : () {
-                                  Services.i.downloads.enqueue(playable);
-                                  toast(context, 'Downloading ${playable.length} songs');
+                                  final n = Services.i.downloads.enqueue(playable);
+                                  toast(context, n == 0 ? 'All songs are already downloaded' : 'Downloading ${songCount(n)}');
                                 },
                           icon: const Icon(Icons.download_rounded),
                         ),

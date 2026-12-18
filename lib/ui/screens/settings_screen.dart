@@ -51,8 +51,9 @@ class SettingEntry {
 
 List<SettingEntry> settingsIndex() => _allSettings().where((e) => !onWeb || !_notOnWeb.contains(e.title)).toList();
 
-/// Pages a browser can't use.
-const _notOnWeb = {'Downloads', 'Local Music', 'Phone setup'};
+/// Pages a browser can't use. Downloads stays: the web Download all
+/// uses the download quality picked there.
+const _notOnWeb = {'Local Music', 'Phone setup', 'Automix'};
 
 List<SettingEntry> _allSettings() => [
   SettingEntry(
@@ -288,7 +289,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             SliverToBoxAdapter(
               child: GroupCard(
                 children: [
-                  if (!onWeb) GroupRow(icon: Icons.arrow_circle_down_outlined, title: 'Downloads', chevron: true, onTap: () => open(const DownloadSettingsScreen())),
+                  GroupRow(icon: Icons.arrow_circle_down_outlined, title: 'Downloads', chevron: true, onTap: () => open(const DownloadSettingsScreen())),
                   GroupRow(icon: Icons.play_circle_outline_rounded, title: 'Playback', chevron: true, onTap: () => open(const PlaybackScreen())),
                   GroupRow(icon: Icons.brush_outlined, title: 'Appearance', chevron: true, onTap: () => open(const AppearanceScreen())),
                   GroupRow(icon: Icons.speed_outlined, title: 'Performance', chevron: true, onTap: () => open(const PerformanceScreen())),
