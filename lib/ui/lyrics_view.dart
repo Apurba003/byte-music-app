@@ -127,8 +127,8 @@ class _LyricsPaneState extends State<LyricsPane> {
     });
     Lyrics l;
     try {
-      // Never leave the pane spinning: after 25 s it says there are none.
-      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(const Duration(seconds: 25));
+      // Never leave the pane spinning: after 10 s it says there are none.
+      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(const Duration(seconds: 10));
     } catch (_) {
       l = const Lyrics.none();
     }

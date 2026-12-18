@@ -561,7 +561,7 @@ class _NextLyricLineState extends State<NextLyricLine> with SingleTickerProvider
     });
     Lyrics l;
     try {
-      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(const Duration(seconds: 25));
+      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(const Duration(seconds: 10));
     } catch (_) {
       l = const Lyrics.none();
     }

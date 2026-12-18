@@ -1366,7 +1366,7 @@ class _SeekBarState extends State<SeekBar> {
     final p = Services.i.player;
     final dur = (p.duration?.inMilliseconds ?? 0).toDouble();
     final pos = _drag ?? p.clock.nowMs.toDouble().clamp(0.0, dur <= 0 ? 0.0 : dur);
-    final buffered = p.activePlayer.bufferedPosition.inMilliseconds.toDouble().clamp(0.0, dur <= 0 ? 0.0 : dur);
+    final buffered = p.bufferedPosition.inMilliseconds.toDouble().clamp(0.0, dur <= 0 ? 0.0 : dur);
     final small = Theme.of(context).textTheme.bodySmall!.copyWith(color: Colors.white70, fontFeatures: const [FontFeature.tabularFigures()]);
     // 1.4.5.2: redrawn 4×/s on its own layer, not with the whole player
     return RepaintBoundary(
