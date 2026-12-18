@@ -1365,7 +1365,7 @@ class _SeekBarState extends State<SeekBar> {
   Widget build(BuildContext context) {
     final p = Services.i.player;
     final dur = (p.duration?.inMilliseconds ?? 0).toDouble();
-    final pos = _drag ?? p.clock.nowMs.toDouble().clamp(0.0, dur <= 0 ? 0.0 : dur);
+    final pos = (_drag ?? p.clock.nowMs.toDouble()).clamp(0.0, dur <= 0 ? 0.0 : dur);
     final buffered = p.bufferedPosition.inMilliseconds.toDouble().clamp(0.0, dur <= 0 ? 0.0 : dur);
     final small = Theme.of(context).textTheme.bodySmall!.copyWith(color: Colors.white70, fontFeatures: const [FontFeature.tabularFigures()]);
     // 1.4.5.2: redrawn 4×/s on its own layer, not with the whole player
@@ -1390,12 +1390,14 @@ class _SeekBarState extends State<SeekBar> {
               value: dur <= 0 ? 0 : pos,
               secondaryTrackValue: dur <= 0 ? 0 : buffered,
               max: dur <= 0 ? 1 : dur,
-              onChangeStart: (v) => setState(() => _drag = v),
-              onChanged: (v) => setState(() => _drag = v),
-              onChangeEnd: (v) {
-                p.seek(Duration(milliseconds: v.round()));
-                setState(() => _drag = null);
-              },
+              onChangeStart: dur <= 0 ? null : (v) => setState(() => _drag = v.clamp(0.0, dur)),
+              onChanged: dur <= 0 ? null : (v) => setState(() => _drag = v.clamp(0.0, dur)),
+              onChangeEnd: dur <= 0
+                  ? null
+                  : (v) {
+                      p.seek(Duration(milliseconds: v.clamp(0.0, dur).round()));
+                      setState(() => _drag = null);
+                    },
             ),
           ),
         ),
@@ -1624,7 +1626,14 @@ class _QueuePage extends StatelessWidget {
         final pos = p.queueModel.position.clamp(0, items.isEmpty ? 0 : items.length - 1);
         // Played songs: hidden, or the last 25 with "Show queue history".
         final start = Services.i.settings.showQueueHistory ? (pos - 25).clamp(0, pos) : pos + 1;
-        final rest = items.length - start.clamp(0, items.length);
+        // History + upcoming, but never the current song again (it has
+        // its own Now playing row; duplicating it broke swipe-dismiss).
+        final rest = items.length - start.clamp(0, items.length) - (start <= pos ? 1 : 0);
+        int idxOf(int row) {
+          var i = row + start;
+          if (start <= pos && i >= pos) i++;
+          return i;
+        }
         const label = TextStyle(color: Colors.white60, fontSize: 13, fontWeight: FontWeight.w700);
         final from = p.playingFrom.value;
         // 1.4.5: a party guest sees the host's next songs; with autoplay on
@@ -1687,9 +1696,9 @@ class _QueuePage extends StatelessWidget {
             else if (rest > 0)
               SliverReorderableList(
                 itemCount: rest,
-                onReorderItem: (a, b) => p.moveQueueItem(a + start, b + start),
+                onReorderItem: (a, b) => p.moveQueueItem(idxOf(a), idxOf(b)),
                 itemBuilder: (c, row) {
-                  final i = row + start;
+                  final i = idxOf(row);
                   final it = items[i];
                   return Dismissible(
                     key: ValueKey('q-${it.id}-$i'),

@@ -116,19 +116,34 @@ class _LyricsPaneState extends State<LyricsPane> {
 
   Future<void> _changed() async {
     final it = Services.i.player.current.value;
-    if (it == null || it.id == _for?.id) return;
+    if (it == null) {
+      // Stopped: don't leave the previous song's lyrics on screen.
+      if (_for != null && mounted) {
+        setState(() {
+          _for = null;
+          raw = lyrics = null;
+          dual = null;
+          loading = false;
+          working = false;
+        });
+      }
+      return;
+    }
+    if (it.id == _for?.id) return;
     LyricsPane.selection.value = null;
     setState(() {
       _for = it;
       raw = lyrics = null;
       dual = null;
       loading = true;
+      working = false;
       look = LyricsLook.original;
     });
     Lyrics l;
     try {
-      // Never leave the pane spinning: after 10 s it says there are none.
-      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(const Duration(seconds: 10));
+      // Never leave the pane spinning, but don't discard slow-but-valid
+      // native lyrics: service deadline is 8 s web / 12 s native + align.
+      l = await Services.i.lyrics.forItem(it, durationSec: playingDurationSec(it)).timeout(Duration(seconds: kIsWeb ? 10 : 14));
     } catch (_) {
       l = const Lyrics.none();
     }
@@ -201,7 +216,12 @@ class _LyricsPaneState extends State<LyricsPane> {
       final tr = await Services.i.translator.lines(texts, lang);
       if (tr.any((t) => t.isNotEmpty)) out = combineTranslation(r, tr);
     } catch (_) {}
-    if (!mounted) return;
+    // Song changed while translating: never put the old song's words
+    // on the new one (lyrics sync bug hunt).
+    if (!mounted || raw != r) {
+      if (mounted && raw != r) setState(() => working = false);
+      return;
+    }
     setState(() {
       working = false;
       if (out != null) {
