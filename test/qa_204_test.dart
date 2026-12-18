@@ -474,6 +474,32 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
+    test(
+      'auto-advance: old song pauses the moment UI switches (19:15 bug)',
+      () async {
+        fakeAudio.durationFor = (_) => const Duration(seconds: 60);
+        gates['qaBBBBBBBB2'] = Completer<void>();
+        await p.playItems([s('qaAAAAAAAA1', sec: 60), s('qaBBBBBBBB2', sec: 60)]);
+        await until(() => playingId('qaAAAAAAAA1'), what: 'song A playing');
+        await p.seek(const Duration(milliseconds: 59500));
+        await until(
+          () => p.current.value?.id == 'qaBBBBBBBB2' && p.loading.value,
+          ms: 20000,
+          what: 'UI switched to B while its link is gated',
+        );
+        // Title/lyrics are B now: A must already be silent, not sounding
+        // under B while B's link fetches.
+        expect(playingId('qaAAAAAAAA1'), isFalse);
+        gates['qaBBBBBBBB2']!.complete();
+        await until(
+          () => playingId('qaBBBBBBBB2'),
+          ms: 20000,
+          what: 'song B sounding after fetch',
+        );
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
     test('healthy web playback with sparse events is never pause-nudged '
         '(ruk ruk ke chal raha hai stutter)', () async {
       // just_audio_web emits no timeupdate playback events: event
@@ -486,6 +512,7 @@ void main() {
         posMs: DateTime.now().difference(t0).inMilliseconds,
         paused: false,
         readyState: 4,
+        src: '',
       );
       addTearDown(() => p.webAudioState = () => null);
       fakeAudio.durationFor = (_) => const Duration(seconds: 200);
