@@ -175,6 +175,17 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   double _outGain = 1;
   int _loadToken = 0;
 
+  /// Which load the current deck's source belongs to, and whether that
+  /// source has reported ready. Until both match the current load, the
+  /// deck still reports the PREVIOUS song's position/duration (worst on
+  /// web, where the old audio element keeps its clock while the new
+  /// stream buffers): the UI clock stays frozen at the new song's start
+  /// and nothing notes the old position under the new song (Apu's video
+  /// 18 Dec: next song showed 0:34 advancing from the previous song).
+  int _deckToken = -1;
+  bool _deckReady = false;
+  bool get _deckIsCurrent => _deckToken == _loadToken && _deckReady;
+
   /// Songs played or suggested since Byte started (for "Don't repeat songs").
   final Set<String> sessionSeen = {};
 
@@ -266,10 +277,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   // While a tapped song loads, the deck still holds the old one: position
   // and duration are the NEW song's (the frozen clock / its known length),
   // never the old song's (2.0.4 QA).
-  Duration get position => _restoredAt ?? (loading.value ? Duration(milliseconds: clock.nowMs) : (inGap && !_gapLoaded ? Duration.zero : _cur.position));
+  Duration get position =>
+      _restoredAt ?? (loading.value || !_deckIsCurrent ? Duration(milliseconds: clock.nowMs) : (inGap && !_gapLoaded ? Duration.zero : _cur.position));
+
+  /// Buffered spot of the CURRENT song only (never the previous deck's).
+  Duration get bufferedPosition => _deckIsCurrent ? _cur.bufferedPosition : Duration(milliseconds: clock.nowMs);
   Duration? get duration =>
       remote?.remoteDuration ??
-      (loading.value && current.value?.durationSec != null ? Duration(seconds: current.value!.durationSec!) : _cur.duration) ??
+      (!_deckIsCurrent && current.value?.durationSec != null ? Duration(seconds: current.value!.durationSec!) : _cur.duration) ??
       (current.value?.durationSec == null ? null : Duration(seconds: current.value!.durationSec!));
   bool get playing => remote != null ? remote!.remotePlaying : (_cur.playing || inGap || (loading.value && !_loadHeld && !(_gapToken == _loadToken && _gapHeld)));
 
@@ -358,7 +373,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     waitingForNext.value = false;
     if (_gapLoaded) {
       _clearGap();
-      unawaited(_cur.play());
+      _playDeck(_loadToken);
     }
     // still loading: the load starts it the moment it's ready
   }
@@ -387,7 +402,21 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
       _clearGap();
     }
-    unawaited(_cur.play());
+    _playDeck(token);
+  }
+
+  /// Starts the loaded deck and checks it really started: on web a play()
+  /// issued while the new stream is still buffering can be dropped, which
+  /// left the previous song sounding / the new one silent. One retry once
+  /// the deck reports ready; a newer tap (token change) cancels it.
+  void _playDeck(int token, {bool retried = false}) {
+    _cur.play().then((_) {}, onError: (_) {
+      if (!retried && token == _loadToken) {
+        Future<void>.delayed(const Duration(milliseconds: 400), () {
+          if (token == _loadToken && !_cur.playing) _playDeck(token, retried: true);
+        });
+      }
+    });
   }
 
   /// Pause during the gap: the next song stays, but doesn't start.
@@ -964,6 +993,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> stop() async {
     _userStopped = true; // 1.4.5: only Stop (or a swipe) takes the notification away
     _loadToken++; // cancel any in-flight recovery/skip: Stop means stop (2.0)
+    _deckToken = -1;
+    _deckReady = false;
     loading.value = false; // 2.0.4 QA: Stop during a fetch left "loading" stuck on
     _heldLoadToken = -1;
     clock.set(clock.nowMs, playing: false);
@@ -1195,6 +1226,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _healthyFromMs = startAt?.inMilliseconds ?? 0;
     _stallSince = null;
     error.value = null;
+    _deckToken = -1; // deck still holds the previous song until loaded+ready
+    _deckReady = false;
     loading.value = true; // instant feedback on tap (2.0.3)
     currentStream.value = null; // never show the previous song's stream
     current.value = it;
@@ -1236,6 +1269,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await _cur.setSpeed(settings.speed);
       if (token != _loadToken) return;
       currentStream.value = _preparedStream ?? _streamFor[it.id];
+      _deckToken = token;
+      _deckReady = _cur.processingState == ProcessingState.ready;
+      clock.set(_idleFrom ?? 0, playing: false);
       _startLoaded(token);
       loading.value = false;
       _broadcast(_cur);
@@ -1247,13 +1283,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       // keep playing while the new one is fetched (Apu's bug, worst on
       // web where fetching takes seconds). Pause both decks now, without
       // awaiting them, and fetch in parallel.
-      unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+      unawaited(_cur.stop().then((_) {}, onError: (_) {}));
       unawaited(_idle.stop().then((_) {}, onError: (_) {}));
       _preparedOnIdle = null;
       final src = await _sourceFor(it);
       if (token != _loadToken) return; // user moved on meanwhile
       await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
       if (token != _loadToken) return;
+      _deckToken = token;
+      _deckReady = _cur.processingState == ProcessingState.ready;
+      clock.set(startAt?.inMilliseconds ?? 0, playing: false); // new song starts at its own 0:00
       await _cur.setVolume(_gainFor(it));
       await _cur.setSpeed(settings.speed);
       _startLoaded(token);
@@ -1349,6 +1388,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           await _idle.stop();
           await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
           if (token != _loadToken) return;
+          _deckToken = token;
+          _deckReady = _cur.processingState == ProcessingState.ready;
+          clock.set(startAt.inMilliseconds, playing: false);
           await _cur.setVolume(_gainFor(it));
           await _cur.setSpeed(settings.speed);
           // Paused while it fetched (2.0.4 QA): recovered, but stays paused.
@@ -1356,7 +1398,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             _heldLoadToken = -1;
             clock.set(startAt.inMilliseconds, playing: false);
           } else {
-            unawaited(_cur.play());
+            _playDeck(token);
           }
           _healthyFromMs = startAt.inMilliseconds;
           error.value = null;
@@ -1411,7 +1453,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   void _onPlayerError(AudioPlayer p, Object e) {
-    if (p != _cur) return;
+    if (p != _cur || loading.value || !_deckIsCurrent) return;
     final it = current.value;
     if (it == null) return;
     _handleLoadError(it, e, _resumeAt(it, _cur.position));
@@ -1421,7 +1463,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // 2.0.3: while a tapped song loads, the deck still holds the old one;
     // its state must not move the new song's clock (fake progress in the
     // video: 0:27→0:32 under "Loading stream…") or end the new track.
-    if (loading.value) return;
+    if (p == _cur && _deckToken == _loadToken && s.processingState == ProcessingState.ready) _deckReady = true;
+    if (loading.value || !_deckIsCurrent) return;
     if (p == _cur) {
       if (s.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
       clock.set(p.position.inMilliseconds, playing: s.playing && s.processingState == ProcessingState.ready, speed: p.speed);
@@ -1634,8 +1677,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> _onTick() async {
     _maybeSaveResume(); // 1.4.5: last song + spot survive Byte being closed
     final p = _cur;
-    if (!loading.value && p.playing && p.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
-    if (!loading.value && p.playing) clock.set(p.position.inMilliseconds, playing: p.processingState == ProcessingState.ready, speed: p.speed);
+    if (_deckToken == _loadToken && p.processingState == ProcessingState.ready) _deckReady = true;
+    if (!loading.value && _deckIsCurrent && p.playing && p.processingState == ProcessingState.ready) _notePosition(current.value, p.position);
+    if (!loading.value && _deckIsCurrent && p.playing) clock.set(p.position.inMilliseconds, playing: p.processingState == ProcessingState.ready, speed: p.speed);
     _watchdog(p);
     _sleepTick();
     _easeTick();
@@ -1872,6 +1916,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _cur = _idle;
     _idle = _fadingOut!;
     _preparedOnIdle = null;
+    _deckToken = _loadToken;
+    _deckReady = _cur.processingState == ProcessingState.ready;
     current.value = incoming;
     _publish(mediaItemFor(incoming));
     _publishArt(incoming);
@@ -1986,7 +2032,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       unawaited(_cur.setSpeed(settings.speed));
     }
     _activePlan = null;
-    if (finishIncoming) _cur.setVolume(_gainFor(current.value));
+    if (finishIncoming) {
+      _cur.setVolume(_gainFor(current.value));
+    } else {
+      // Abandoned blend (a new tap): the incoming deck must not keep
+      // sounding under the next song's title.
+      unawaited(_cur.stop().then((_) {}, onError: (_) {}));
+    }
   }
 
   void _sleepTick() {
@@ -2035,11 +2087,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           playing: playingNow,
         ),
         playing: playingNow,
-        updatePosition: _restoredAt ?? (loading.value ? Duration(milliseconds: clock.nowMs) : p.position),
-        bufferedPosition: loading.value ? Duration(milliseconds: clock.nowMs) : p.bufferedPosition,
+        updatePosition: _restoredAt ?? (loading.value || !_deckIsCurrent ? Duration(milliseconds: clock.nowMs) : p.position),
+        bufferedPosition: loading.value || !_deckIsCurrent ? Duration(milliseconds: clock.nowMs) : p.bufferedPosition,
         // during the pause between songs (and while a tapped song loads)
         // the next one waits at its start: no fake progress
-        speed: loading.value || (inGap && !p.playing) ? 0 : p.speed,
+        speed: loading.value || !_deckIsCurrent || (inGap && !p.playing) ? 0 : p.speed,
         queueIndex: queueModel.position < 0 ? null : queueModel.position,
         shuffleMode: queueModel.shuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
         repeatMode: switch (queueModel.repeat) {
@@ -2054,7 +2106,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // deck's duration is still the previous song's — 2.0.4 QA)
     final d = p.duration;
     final mi = mediaItem.value;
-    if (!loading.value && d != null && mi != null && mi.duration != d && mi.id == current.value?.id) {
+    if (_deckIsCurrent && d != null && mi != null && mi.duration != d && mi.id == current.value?.id) {
       _publish(mi.copyWith(duration: d));
     }
   }
