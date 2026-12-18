@@ -143,8 +143,16 @@
       function registerHandlers() {
         if (!('mediaSession' in navigator)) return;
         var ms = navigator.mediaSession;
-        ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'seekforward', 'seekbackward', 'stop'].forEach(function (a) {
+        // next/previous MUST show on the lock screen (Apu: lock screen
+        // mein gaana back aur next karne wala option dena). iOS replaces
+        // next/prev with seek-forward/backward buttons when those
+        // handlers are set, so explicitly clear them; seekto stays for
+        // the scrub bar.
+        ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'stop'].forEach(function (a) {
           try { ms.setActionHandler(a, handler(a)); } catch (e) {}
+        });
+        ['seekforward', 'seekbackward'].forEach(function (a) {
+          try { ms.setActionHandler(a, null); } catch (e) {}
         });
       }
       // Keep lock state synced to the real element, whoever paused it
