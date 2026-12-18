@@ -857,12 +857,26 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// retry searches fresh instead of replaying the same dead link.
   static Future<void> Function(String id)? webInvalidate;
 
-  /// Last direct web link handed out, and for which song. If a different
-  /// song resolves to the identical link, the catalogue matched the
-  /// wrong song — on the lock screen that sounded like the first song
-  /// repeating instead of the next one (Apu, 18 Dec).
-  String? _lastWebUrl;
-  String? _lastWebId;
+  /// Every direct web link handed out this session, link -> song id.
+  /// If a different song resolves to a link already known to belong to
+  /// another song, the catalogue matched the wrong song — that sounded
+  /// like the first song repeating instead of the next one (Apu, 18 Dec).
+  /// Remembering only the LAST link was not enough: preparing/prefetching
+  /// the next song, a recovery re-resolve, or playing any other song in
+  /// between overwrote it, so the collision slipped through and the
+  /// first song played again under the second song's title (2.0.18).
+  final Map<String, String> _webUrlOwner = {};
+
+  bool _webUrlBelongsToOther(Uri url, String id) {
+    final owner = _webUrlOwner[url.toString()];
+    return owner != null && owner != id;
+  }
+
+  void _noteWebUrl(Uri url, String id) {
+    _webUrlOwner[url.toString()] = id;
+    if (_webUrlOwner.length > 300)
+      _webUrlOwner.remove(_webUrlOwner.keys.first);
+  }
 
   /// Addon and SMB songs: the app wires these up (see services.dart).
   Future<AudioSource?> Function(Item it)? externalSource;
@@ -916,7 +930,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // Web: direct-link fallback first (the web server's own YouTube
     // resolution is refused from its address and answers 502), then the
     // Byte web server finds and streams the audio in one call.
-    if (kIsWeb && webPlayUrl != null) {
+    // webLockMode (not just kIsWeb) so tests can drive the real web
+    // source path; in production webLockMode defaults to kIsWeb.
+    if ((kIsWeb || webLockMode) && webPlayUrl != null) {
       // No connectivity round-trip on web; the catalogue race is the wait.
       final q = qualityOverride ?? settings.wifiQuality;
       // Web sound-level sync (2.0.14): the catalogue link carries no
@@ -933,26 +949,25 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         var direct = await webFallbackUrl
             ?.call(it, q)
             .timeout(const Duration(seconds: 8));
-        // Same link as the previous, different song = wrong catalogue
-        // match. Drop it and search once more; if it still resolves to
-        // the identical link, fall through to the server address rather
-        // than replaying the previous song under a new title.
-        if (direct != null &&
-            direct.toString() == _lastWebUrl &&
-            _lastWebId != null &&
-            _lastWebId != it.id) {
+        // A link already known to belong to a DIFFERENT song = wrong
+        // catalogue match (just_audio_web does not even reload an
+        // element whose src is unchanged, so it simply replays that
+        // song from the start). Drop it and search once more; if the
+        // fresh search still lands on another song's link, fall through
+        // to the server address rather than replaying the wrong song
+        // under this title.
+        if (direct != null && _webUrlBelongsToOther(direct, it.id)) {
           await webInvalidate?.call(it.id);
           direct = await webFallbackUrl
               ?.call(it, q)
               .timeout(const Duration(seconds: 8));
-          if (direct != null && direct.toString() == _lastWebUrl) {
+          if (direct != null && _webUrlBelongsToOther(direct, it.id)) {
             await webInvalidate?.call(it.id);
             direct = null;
           }
         }
         if (direct != null) {
-          _lastWebUrl = direct.toString();
-          _lastWebId = it.id;
+          _noteWebUrl(direct, it.id);
           // Publish stream info like the Android resolver does, or the
           // player line stays on "Loading stream…" while playing.
           _noteStream(
@@ -1452,7 +1467,12 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Moves on to the next song with a quick blend (instead of a hard cut).
   Future<void> blendToNext({int ms = 3000}) async {
     final next = queueModel.nextItem;
-    if (next == null || !_cur.playing || _fading) {
+    // A duplicate of the current song next in queue is not a blend
+    // target: skipToNext steps past it to the distinct song.
+    if (next == null ||
+        next.id == current.value?.id ||
+        !_cur.playing ||
+        _fading) {
       await skipToNext();
       return;
     }
@@ -1637,20 +1657,43 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     seeks.value++; // party sync: a real seek (not a position glitch)
   }
 
+  /// Moves the queue to the next DISTINCT song. A duplicate of the song
+  /// just heard sitting next in the queue (playlist with the song twice,
+  /// radio refill, play-next of the same song) must not restart it:
+  /// auto-advance and Next both have to land on the second song, not
+  /// replay the first (Apu, 18 Dec). Repeat-one auto-advance is the one
+  /// intended same-song case and is handled before this is called.
+  /// Returns false only when there is nowhere to move to.
+  bool _advanceQueue({bool userInitiated = false}) {
+    final from = queueModel.current;
+    if (!queueModel.next(userInitiated: userInitiated)) return false;
+    if (from == null) return true;
+    if (!userInitiated && queueModel.repeat == q.RepeatMode.one)
+      return true; // repeat-one: same song again, on purpose
+    if (!queueModel.playOrder.any((i) => i.id != from.id))
+      return true; // queue is only this song: nothing distinct to land on
+    var guard = 0;
+    while (queueModel.current?.id == from.id &&
+        guard++ < queueModel.length) {
+      if (!queueModel.next(userInitiated: true)) break;
+    }
+    return true;
+  }
+
   @override
   Future<void> skipToNext() async {
     _cancelFade(finishIncoming: true);
     final skipped = current.value;
     if (skipped != null && remote == null)
       onUserSkip?.call(skipped, inGap ? 1 << 30 : _cur.position.inMilliseconds);
-    if (queueModel.next(userInitiated: true)) {
+    if (_advanceQueue(userInitiated: true)) {
       await _playCurrent();
     } else if (partyUpNext.value?.isNotEmpty ?? false) {
       // a party guest: Next goes to the host's next song
       await playItems([partyUpNext.value!.first]);
     } else if (settings.autoplay && current.value != null) {
       await _extendWithRadio(current.value!, force: true);
-      if (queueModel.next(userInitiated: true)) await _playCurrent();
+      if (_advanceQueue(userInitiated: true)) await _playCurrent();
     }
   }
 
@@ -1785,11 +1828,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// The song on the remote finished: next one, same rules as here.
   Future<void> remoteEnded() async {
-    if (queueModel.next()) {
+    if (_advanceQueue()) {
       await _playCurrent();
     } else if (settings.autoplay && current.value != null) {
       await _extendWithRadio(current.value!, force: true);
-      if (queueModel.next()) await _playCurrent();
+      if (_advanceQueue()) await _playCurrent();
     }
     _queueChanged();
   }
@@ -2083,7 +2126,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // Web: the cached direct link is what just failed — drop it so
         // this retry searches fresh (and can land on another quality /
         // version) instead of replaying the same dead link 3 times.
-        if (kIsWeb) await webInvalidate?.call(it.id);
+        if (kIsWeb || webLockMode) await webInvalidate?.call(it.id);
         try {
           // Fresh link every try, clients that already failed go last,
           // quality steps down as attempts mount (2.0: songs stopping
@@ -2459,6 +2502,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (_ending) return;
     _ending = true;
     _endedToken = _loadToken;
+    // A stray JS-bridge 'ended' for THIS song arriving just after the
+    // hand-off (old element reporting late) must not advance again and
+    // skip/wrap past the second song: the bridge action is throttled
+    // against every handled track end, not only against itself. The
+    // just_audio completion + tick backup still advance a genuinely
+    // short next song, so nothing is lost by throttling the backup.
+    _lastEndedActionMs = DateTime.now().millisecondsSinceEpoch;
     try {
       if (sleep.value.$1 == SleepMode.endOfTrack) {
         _wantPlaying = false;
@@ -2483,19 +2533,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         }
         return;
       }
-      if (queueModel.next()) {
-        // Lock-screen repeat guard: with repeat off, auto-advance must
-        // land on a DIFFERENT song. If the queue's next entry is the
-        // same song again (duplicate in queue/radio refill), step past
-        // duplicates while a distinct song exists — Apu: dusra song
-        // play nahi ho raha, pehla hi repeat ho raha hai.
-        var guard = 0;
-        while (ended != null &&
-            queueModel.current?.id == ended.id &&
-            queueModel.peekNext(userInitiated: true) != null &&
-            guard++ < queueModel.length) {
-          if (!queueModel.next(userInitiated: true)) break;
-        }
+      if (_advanceQueue()) {
+        // Auto-advance lands on a DIFFERENT song (see _advanceQueue):
+        // dusra song play nahi ho raha, pehla hi repeat ho raha hai.
         await _playCurrent(
           afterGap: _gapBetween(ended, queueModel.current),
           autoAdvance: true,
@@ -2504,7 +2544,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           current.value != null &&
           !current.value!.isLocal) {
         await _extendWithRadio(current.value!, force: true);
-        if (queueModel.next()) {
+        if (_advanceQueue()) {
           await _playCurrent(
             afterGap: _gapBetween(ended, queueModel.current),
             autoAdvance: true,
@@ -2692,6 +2732,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     if (plan.effectiveMs(ms) > 0 &&
         pos >= plan.startNextAt(ms) &&
+        // Never crossfade into a duplicate of the current song: the
+        // song-end advance steps past it to the distinct next song.
+        next.id != current.value?.id &&
         _preparedOnIdle?.id == next.id &&
         // Web background: no deck-swap transition (iOS refuses play on
         // the never-unlocked element); same-deck advance at song end.
@@ -2904,9 +2947,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _preparing = true;
     try {
       final src = await _sourceFor(next);
-      if (queueModel.nextItem?.id != next.id) return;
+      // Queue moved on (skip/tap/advance) or a fade owns the idle deck
+      // while the link fetched: loading it now would cut the outgoing
+      // song or mark a deck prepared for a song that is no longer next.
+      if (queueModel.nextItem?.id != next.id || _fading) return;
+      final deck = _idle;
       await _load(
-        _idle,
+        deck,
         src,
         preload: true,
         initialPosition: from == null || from <= 0
@@ -2916,8 +2963,17 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _idleFrom = from ?? 0;
       _preparedAt = DateTime.now();
       _preparedStream = _streamFor[next.id] ?? resolver.cached(next.id);
-      await _idle.setVolume(0);
-      await _idle.setSpeed(settings.speed);
+      await deck.setVolume(0);
+      await deck.setSpeed(settings.speed);
+      // Revalidate after the load: if the queue moved on meanwhile
+      // (the song already advanced, a tap replaced the queue, decks
+      // swapped), this deck no longer holds the upcoming song — do
+      // not mark it prepared, or a later Next swaps to a stale deck
+      // and the previous song sounds under the new title.
+      if (queueModel.nextItem?.id != next.id || _idle != deck || _fading) {
+        if (_preparedOnIdle?.id == next.id) _preparedOnIdle = null;
+        return;
+      }
       _preparedOnIdle = next;
     } catch (_) {
       _preparedOnIdle = null;
@@ -2928,7 +2984,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   Future<void> _startTransition(TransitionPlan? plan, int fadeMs) async {
     final incoming = queueModel.nextItem;
-    if (_fading || incoming == null || !queueModel.next()) return;
+    // The prepared deck holds [incoming]; if that is a duplicate of the
+    // current song, transitioning would replay the first song. Leave
+    // the queue alone — song-end advance steps past the duplicate.
+    if (_fading ||
+        incoming == null ||
+        incoming.id == current.value?.id ||
+        _preparedOnIdle?.id != incoming.id ||
+        !_advanceQueue())
+      return;
     ++_loadToken; // a new play (stats, pending loads)
     _startTimer?.cancel();
     _startTimer = null;
