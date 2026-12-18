@@ -233,8 +233,9 @@ void main() {
       expect(a.isDownbeat(a.beatsMs.indexOf(pl.startAtMs)), isTrue);
       expect(b.beatsMs, contains(pl.incomingFromMs));
       expect(pl.startAtMs, inInclusiveRange(196000 - 8000 - 2000, 196000 - 8000));
-      expect(pl.outGain, closeTo(pow(10, -6 / 20), 0.01)); // -8 → -14
-      expect(pl.inGain, 1.0); // quieter than the target: never boosted
+      // 2.0.14: loudness target is -17 LUFS (3 dB headroom below old -14)
+      expect(pl.outGain, closeTo(pow(10, -9 / 20), 0.01)); // -8 → -17 (≈0.355)
+      expect(pl.inGain, closeTo(pow(10, -2 / 20), 0.01)); // -15 → -17 (≈0.794)
       expect(pl.bassSwap, isTrue);
     });
 

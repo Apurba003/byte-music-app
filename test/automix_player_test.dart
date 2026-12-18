@@ -147,7 +147,7 @@ void main() {
     expect(quietAt, isNotNull);
     expect(startedAt.difference(quietAt!).inMilliseconds, inInclusiveRange(2300, 3300), reason: '~2.5 s of quiet');
     final inDeck = deckOf('mixAAAAAAA2');
-    // from its first sound (600 ms in), normal tempo, matched loudness (-14 LUFS sits at headroom level)
+    // from its first sound (600 ms in), normal tempo, matched loudness (-14 LUFS turned down to the -17 target)
     expect(inDeck.position.inMilliseconds, lessThan(600 + 500));
     expect(inDeck.position.inMilliseconds, greaterThanOrEqualTo(550));
     expect(inDeck.speed, 1.0);

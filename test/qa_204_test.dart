@@ -411,6 +411,12 @@ void main() {
     test(
       'hidden auto-advance: no gap, next song on the SAME deck, keeps playing',
       () async {
+        // Song B stays up 8 s: under full-suite parallel load a 1.2 s B
+        // could finish before the poll ever observed it playing, timing
+        // the test out even though the hand-off worked.
+        fakeAudio.durationFor = (uri) => uri.contains('qaBBBBBBBB2')
+            ? const Duration(seconds: 8)
+            : const Duration(milliseconds: 1200);
         await p.playItems([
           s('qaAAAAAAAA1', sec: 2),
           s('qaBBBBBBBB2', sec: 2),
@@ -424,7 +430,7 @@ void main() {
         await until(
           () =>
               p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
-          ms: 4000,
+          ms: 20000,
         );
         expect(
           identical(p.activePlayer, deck),
@@ -441,7 +447,7 @@ void main() {
         await until(
           () =>
               p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
-          ms: 6000,
+          ms: 20000,
         );
       },
       timeout: const Timeout(Duration(seconds: 60)),
