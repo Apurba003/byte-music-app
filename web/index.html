@@ -14,7 +14,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Byte">
-  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="favicon.png"/>
   <link rel="manifest" href="manifest.json">
   <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
@@ -173,6 +173,8 @@
           document.addEventListener('visibilitychange', function () { act(document.hidden ? 'hidden' : 'visible'); });
           window.addEventListener('pageshow', function () { act('visible'); });
         },
+        saveResume: function (json) { try { localStorage.setItem('byte_resume_point', json); } catch (e) {} },
+        loadResume: function () { try { return localStorage.getItem('byte_resume_point'); } catch (e) { return null; } },
         drain: function () {
           var out = queue;
           queue = [];
@@ -217,6 +219,12 @@
       registerHandlers();
       document.addEventListener('visibilitychange', function () { act(document.hidden ? 'hidden' : 'visible'); });
       window.addEventListener('pageshow', function () { act('visible'); });
+      // Closing the tab / swiping the PWA away: last chance to save the
+      // song + spot + queue (Dart force-saves synchronously to
+      // localStorage). iOS kills audio on force-close by design — no web
+      // app can keep playing after that; reopening resumes the spot.
+      window.addEventListener('pagehide', function () { act('hidden'); });
+      document.addEventListener('freeze', function () { act('hidden'); });
       installed = true;
       return api;
     })();

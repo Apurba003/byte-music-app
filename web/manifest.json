@@ -5,7 +5,7 @@
   "display": "standalone",
   "background_color": "#0B0B0D",
   "theme_color": "#0B0B0D",
-  "description": "Byte — music, by Apurba Laskar",
+  "description": "Byte \u2014 music, by Apurba Laskar",
   "orientation": "any",
   "prefer_related_applications": false,
   "icons": [
@@ -32,10 +32,17 @@
       "purpose": "maskable"
     }
   ],
-  "id": "/",
+  "id": ".",
   "scope": ".",
   "categories": [
     "music",
     "entertainment"
-  ]
+  ],
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "launch_handler": {
+    "client_mode": "focus-existing"
+  }
 }
