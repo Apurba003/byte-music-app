@@ -12,12 +12,37 @@ on:
 permissions:
   contents: write
 
+# Latest push wins: per-folder web uploads used to queue stale runs behind
+# a 37-minute test run. Cancelling the older run is correct now.
 concurrency:
   group: windows-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
+  test:
+    name: Test shard ${{ matrix.shard }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # Sharded so one slow/hung file cannot stall the whole suite;
+      # --timeout caps any single test, expanded reporter names the
+      # test that is running when a shard gets stuck.
+      - name: flutter test (shard ${{ matrix.shard }}/2)
+        timeout-minutes: 25
+        run: flutter test --total-shards=2 --shard-index=${{ matrix.shard }} --timeout=120s --concurrency=2 -r expanded
+
   windows:
+    needs: test
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -33,7 +58,6 @@ jobs:
       - run: flutter --version
       - run: flutter pub get
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
-      - run: flutter test
       - name: Build Windows
         shell: bash
         run: |
