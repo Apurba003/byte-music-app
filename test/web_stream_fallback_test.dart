@@ -97,4 +97,108 @@ void main() {
     expect(WebStreamFallback.pickLink({'low': 'l', 'normal': 'n'}, AudioQuality.high), 'n');
     expect(WebStreamFallback.pickLink(const {}, AudioQuality.high), isNull);
   });
+
+  // 2.0.11: live catalogue failures (90 songs tested 18 Dec).
+  group('messy titles and wrong versions', () {
+    Item song(String title, String artist, int sec, {String? album}) => Item(
+          kind: ItemKind.song,
+          id: 'x$title',
+          title: title,
+          artists: [ArtistRef(artist, '1')],
+          durationSec: sec,
+          album: album,
+        );
+    Map cand(String name, String artists, int dur, String link) => {
+          'name': name,
+          'primaryArtists': artists,
+          'duration': '$dur',
+          'downloadUrl': [
+            {'quality': '320kbps', 'link': link}
+          ],
+        };
+
+    test('cleanTitle strips YouTube mess', () {
+      expect(WebStreamFallback.cleanTitle('Bekhayali (Full Song) Kabir Singh | Shahid Kapoor | Sachet Tandon'), 'Bekhayali Kabir Singh');
+      expect(WebStreamFallback.cleanTitle('Tum Hi Ho (From "Aashiqui 2")'), 'Tum Hi Ho');
+      expect(WebStreamFallback.cleanTitle('Kesariya [Official Video]'), 'Kesariya');
+    });
+
+    test('channel names are not artists', () {
+      final it = Item(kind: ItemKind.song, id: 'c', title: 'Shayad', artists: const [ArtistRef('T-Series', '1'), ArtistRef('Arijit Singh', '2')]);
+      expect(WebStreamFallback.cleanArtists(it), ['Arijit Singh']);
+      final topic = Item(kind: ItemKind.song, id: 'c2', title: 'X', artists: const [ArtistRef('Arijit Singh - Topic', '1')]);
+      expect(WebStreamFallback.cleanArtists(topic), ['Arijit Singh']);
+    });
+
+    test('Senorita picks Shawn Mendes over the Hindi Senorita', () {
+      final it = song('Senorita', 'Shawn Mendes', 191);
+      final m = WebStreamFallback.bestMatch(it, [
+        cand('Senorita', 'Farhan Akhtar, Hrithik Roshan', 229, 'https://x/hindi.mp4'),
+        cand('Señorita', 'Shawn Mendes, Camila Cabello', 191, 'https://x/real.mp4'),
+      ]);
+      expect(m?.links['high'], 'https://x/real.mp4');
+    });
+
+    test('Pasoori cover-only catalogue still plays instead of silence', () {
+      final it = song('Pasoori', 'Ali Sethi', 264);
+      final m = WebStreamFallback.bestMatch(it, [
+        cand('Pasoori (Originally Performed by Shae Gill & Ali Sethi)', 'Backing Business', 218, 'https://x/cover.mp4'),
+        cand('Pasoori', 'Zed70', 153, 'https://x/zed.mp4'),
+      ]);
+      expect(m, isNotNull);
+    });
+
+    test('remix/cover penalised when the original is present', () {
+      final it = song('Mere Rashke Qamar', 'Nusrat Fateh Ali Khan', 293);
+      final m = WebStreamFallback.bestMatch(it, [
+        cand('Mere Rashke Qamar (Rock Version)[Remix By Digvijay]', 'Tanishk Bagchi', 238, 'https://x/remix.mp4'),
+        cand('Mere Rashke Qamar', 'Altaf Raja', 293, 'https://x/orig.mp4'),
+      ]);
+      expect(m?.links['high'], 'https://x/orig.mp4');
+    });
+
+    test('messy YouTube title matches clean catalogue name', () {
+      final it = song('Bekhayali (Full Song) Kabir Singh | Shahid Kapoor', 'Sachet Tandon', 371);
+      final m = WebStreamFallback.bestMatch(it, [
+        cand('Bekhayali', 'Sachet Tandon, Sachet-Parampara', 371, 'https://x/b.mp4'),
+      ]);
+      expect(m?.links['high'], 'https://x/b.mp4');
+    });
+
+    test('second round searches broader when round one misses', () async {
+      final queries = <String>[];
+      final client = MockClient((req) async {
+        final q = req.url.queryParameters['query'] ?? '';
+        queries.add(q);
+        if (q == 'Shayad') {
+          return http.Response(
+            '{"data":{"results":[{"name":"Shayad","primaryArtists":"Pritam, Arijit Singh","duration":"247","downloadUrl":[{"quality":"320kbps","link":"https://x/shayad.mp4"}]}]}}',
+            200,
+          );
+        }
+        return http.Response('{"data":{"results":[]}}', 200);
+      });
+      final fb = WebStreamFallback(client: client);
+      final it = Item(kind: ItemKind.song, id: 'shayad1', title: 'Shayad (From "Love Aaj Kal")', artists: const [ArtistRef('Arijit Singh', '1')], durationSec: 247, album: 'Love Aaj Kal');
+      final url = await fb.urlFor(it, AudioQuality.high);
+      expect(url.toString(), 'https://x/shayad.mp4');
+      expect(queries, contains('Shayad'));
+    });
+
+    test('invalidate drops the cached dead link and re-searches', () async {
+      var calls = 0;
+      final client = MockClient((req) async {
+        calls++;
+        return http.Response(
+          '{"data":{"results":[{"name":"Gehra Hua","primaryArtists":"Arijit Singh","duration":"362","downloadUrl":[{"quality":"320kbps","link":"https://x/v$calls.mp4"}]}]}}',
+          200,
+        );
+      });
+      final fb = WebStreamFallback(client: client);
+      final first = await fb.urlFor(item, AudioQuality.high);
+      await fb.invalidate(item.id);
+      final second = await fb.urlFor(item, AudioQuality.high);
+      expect(second, isNot(first));
+    });
+  });
 }

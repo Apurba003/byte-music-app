@@ -493,6 +493,74 @@ void main() {
     );
 
     test(
+      'hidden advance 1->2->3 distinct, repeat off (no first-song repeat)',
+      () async {
+        p.queueModel.repeat = q.RepeatMode.off;
+        p.queueModel.setShuffle(false);
+        await p.playItems([
+          s('qaAAAAAAAA1', sec: 2),
+          s('qaBBBBBBBB2', sec: 2),
+          s('qaCCCCCCCC3', sec: 2),
+        ]);
+        final seen = <String>[];
+        await until(() => playingId('qaAAAAAAAA1'));
+        seen.add(p.current.value!.id);
+        await until(
+          () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+          ms: 5000,
+        );
+        seen.add(p.current.value!.id);
+        await until(
+          () => p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
+          ms: 5000,
+        );
+        seen.add(p.current.value!.id);
+        expect(seen, ['qaAAAAAAAA1', 'qaBBBBBBBB2', 'qaCCCCCCCC3']);
+        expect(p.queueModel.position, 2);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
+      'hidden advance skips a duplicate of the ended song',
+      () async {
+        p.queueModel.repeat = q.RepeatMode.off;
+        p.queueModel.setShuffle(false);
+        await p.playItems([
+          s('qaAAAAAAAA1', sec: 2),
+          s('qaAAAAAAAA1', sec: 2), // duplicate next (queue/radio refill)
+          s('qaBBBBBBBB2', sec: 2),
+        ]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        // Must land on the distinct second song, not replay the first.
+        await until(
+          () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+          ms: 6000,
+        );
+        expect(p.queueModel.position, 2);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
+      'element ended action advances once (JS bridge backup)',
+      () async {
+        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+        await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        p.handleMediaAction('ended');
+        await until(
+          () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
+        );
+        // A second stray ended for the same load must not skip again.
+        p.handleMediaAction('ended');
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(p.current.value?.id, 'qaBBBBBBBB2');
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
       'going hidden prepares the next song while the page is awake',
       () async {
         fakeAudio.durationFor = (_) => const Duration(seconds: 200);
