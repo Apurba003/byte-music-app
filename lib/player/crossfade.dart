@@ -38,8 +38,13 @@ double sleepFadeVolume(int remainingMs, {int fadeMs = 10000}) {
 }
 
 /// Loudness normalisation gain from YouTube's per-track loudness (dB above
-/// its reference). Only turns loud tracks down; never boosts past 1.0.
+/// its reference), with 3 dB of headroom: a reference-level song plays at
+/// 0.71, a quiet song 3 dB under reference is boosted back to 1.0, and a
+/// loud song is turned down further. The headroom is what lets quiet songs
+/// come UP to the same level without ever asking a deck for volume > 1
+/// (web/iOS decks cap at 1.0, so a plain boost was silently dropped).
+/// Unknown loudness is treated as reference level.
 double normalisationGain(double? loudnessDb) {
-  if (loudnessDb == null || loudnessDb <= 0) return 1.0;
-  return pow(10, -loudnessDb / 20).toDouble().clamp(0.25, 1.0);
+  final db = loudnessDb ?? 0;
+  return pow(10, (-3 - db) / 20).toDouble().clamp(0.18, 1.0);
 }

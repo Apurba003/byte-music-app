@@ -33,33 +33,52 @@ enum SleepMode { off, timer, endOfTrack }
 /// A smooth clock for the UI (lyrics, progress bar): interpolates between
 /// player position updates so animations run at full frame rate.
 class PositionClock {
+  PositionClock({int Function()? wallNow})
+    : _wallNow = wallNow ?? (() => DateTime.now().millisecondsSinceEpoch);
+  final int Function() _wallNow;
   int _baseMs = 0;
   int _baseAt = 0;
   bool playing = false;
   double speed = 1;
-  void set(int posMs, {bool? playing, double? speed}) {
-    // 2.0.1 web lyrics: browsers report position coarsely/late, and the
-    // 250 ms tick re-basing the clock on a stale report made the floating
-    // lyric animation stutter backwards. While playing, never re-base
-    // backwards by a small amount (seeks/pauses pass playing != true or
-    // jump far, and still apply at once) — same smooth float as the APK.
-    if (playing == true &&
-        this.playing &&
-        posMs < nowMs &&
-        nowMs - posMs < 1200) {
-      if (speed != null) this.speed = speed;
-      return;
+
+  /// Rate multiplier that eases the clock onto the deck's reported
+  /// position (see [set]); 1 = no correction running.
+  double _slew = 1;
+  double get slewRate => _slew;
+
+  void set(int posMs, {bool? playing, double? speed, bool hard = false}) {
+    // Clock slew (2.0.14): browsers/decks report position coarsely and
+    // late. Re-basing on every report made lyrics/timestamp jump (and the
+    // old small-backwards ignore left the clock running ahead forever).
+    // While playing, a report within 1.5 s of the clock does not move the
+    // displayed position at all: the clock's rate is nudged (max ±8%) so
+    // it converges on the report over the next second or so, forwards or
+    // backwards, with no visible jump and never going backwards.
+    // Seeks, pauses, song changes and big corrections pass hard / jump
+    // far and still apply at once.
+    if (!hard && playing == true && this.playing) {
+      final now = nowMs;
+      final error = posMs - now;
+      if (error.abs() <= 1500) {
+        if (speed != null) this.speed = speed;
+        _baseMs = now;
+        _baseAt = _wallNow();
+        _slew = error.abs() < 40
+            ? 1
+            : (1 + error / 5000).clamp(0.92, 1.08).toDouble();
+        return;
+      }
     }
     _baseMs = posMs;
-    _baseAt = DateTime.now().millisecondsSinceEpoch;
+    _baseAt = _wallNow();
+    _slew = 1;
     if (playing != null) this.playing = playing;
     if (speed != null) this.speed = speed;
   }
 
   int get nowMs {
     if (!playing) return _baseMs;
-    return _baseMs +
-        ((DateTime.now().millisecondsSinceEpoch - _baseAt) * speed).round();
+    return _baseMs + ((_wallNow() - _baseAt) * speed * _slew).round();
   }
 }
 
@@ -795,24 +814,34 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       final s = await externalSource?.call(it);
       if (s == null)
         throw StateError('This source isn\'t set up on this phone');
-      _gains[it.id] = 1.0;
+      _gains[it.id] = _unknownGain;
       return s;
     }
     if (it.isDav) {
+      _gains[it.id] = _unknownGain;
       final u = Uri.parse(it.id.substring(4));
       return AudioSource.uri(u, headers: WebDav.headersFor?.call(u));
     }
-    if (it.isLocal) return AudioSource.uri(Uri.file(it.id.substring(6)));
+    if (it.isLocal) {
+      _gains[it.id] = _unknownGain;
+      return AudioSource.uri(Uri.file(it.id.substring(6)));
+    }
     final dl = library.download(it.id);
     final hasDl = dl != null && !kIsWeb && File(dl.path).existsSync();
-    if (hasDl && settings.preferDownloads)
+    if (hasDl && settings.preferDownloads) {
+      // A downloaded copy keeps the gain its stream had when known;
+      // otherwise reference level, not full blast next to normalized songs.
+      _gains[it.id] ??= _unknownGain;
+      kickLoudness(it);
       return AudioSource.uri(Uri.file(dl.path));
+    }
     // Automix fetched this song ahead of time: play the copy on the phone.
     final cached = _automixOn ? automix!.cachedFile(it.id) : null;
     if (cached != null) {
       final an = automix!.analysisOf(it.id);
-      if (_normalizeNow && an != null)
-        _gains[it.id] = loudnessGain(an.loudnessDb);
+      _gains[it.id] = _normalizeNow
+          ? (an != null ? loudnessGain(an.loudnessDb) : _unknownGain)
+          : 1.0;
       return AudioSource.uri(Uri.file(cached));
     }
     // Web: direct-link fallback first (the web server's own YouTube
@@ -821,7 +850,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (kIsWeb && webPlayUrl != null) {
       // No connectivity round-trip on web; the catalogue race is the wait.
       final q = qualityOverride ?? settings.wifiQuality;
-      _gains[it.id] = 1.0;
+      // Web sound-level sync (2.0.14): the catalogue link carries no
+      // loudness figure, so gain used to stay 1.0 on web while Android
+      // normalized — quiet songs stayed quiet, loud ones blasted. Start
+      // at the cached/reference gain and fetch the track's loudness in
+      // the background (never blocking the tap); when it lands, the
+      // playing deck's volume is corrected in place.
+      _gains[it.id] = _normalizeNow
+          ? (_webGainCache[it.id] ?? _unknownGain)
+          : 1.0;
+      kickLoudness(it);
       try {
         var direct = await webFallbackUrl
             ?.call(it, q)
@@ -903,7 +941,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       );
     } catch (_) {
       // Offline or blocked: the downloaded copy still plays.
-      if (hasDl) return AudioSource.uri(Uri.file(dl.path));
+      if (hasDl) {
+        _gains[it.id] ??= _unknownGain;
+        return AudioSource.uri(Uri.file(dl.path));
+      }
       rethrow;
     }
     _noteStream(it, s);
@@ -931,6 +972,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   final Map<String, String> _officialAudio = {};
+  final Map<String, Item> _officialAudioItem = {};
 
   /// The official audio track of a music video (its own id when it has none).
   Future<String> _officialAudioId(String videoId) async {
@@ -939,11 +981,71 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     var id = videoId;
     try {
       final v = await yt.versions(videoId).timeout(const Duration(seconds: 3));
-      id = v?.audio?.item.id ?? videoId;
+      final audio = v?.audio?.item;
+      if (audio != null) {
+        id = audio.id;
+        _officialAudioItem[videoId] = audio;
+      }
     } catch (_) {}
     _officialAudio[videoId] = id;
     return id;
   }
+
+  /// The canonical audio version of [it] — what actually plays for a music
+  /// video (no intro/outro), with ITS duration. Lyrics use this so timings
+  /// are picked for the audio cut, not the video cut (2.0.14). Null when
+  /// [it] is not a video with a separate audio track.
+  Future<Item?> canonicalAudioItem(Item it) async {
+    if (it.kind != ItemKind.video || it.isLocal) return null;
+    final known = _officialAudioItem[it.id];
+    if (known != null) return known;
+    await _officialAudioId(it.id);
+    return _officialAudioItem[it.id];
+  }
+
+  /// Gain for a song whose loudness is unknown: reference level when
+  /// normalizing (so it sits with normalized songs), full otherwise.
+  double get _unknownGain => _normalizeNow ? normalisationGain(null) : 1.0;
+
+  /// Web loudness gains learned this session, by song id.
+  final Map<String, double> _webGainCache = {};
+  final Set<String> _webGainBusy = {};
+
+  /// Fetches [it]'s loudness figure in the background and, when it lands,
+  /// corrects the gain (and the playing deck, if [it] is current). The
+  /// catalogue audio itself has no loudness metadata; YouTube's player
+  /// response for the canonical audio track does.
+  void kickLoudness(Item it) {
+    if (!_normalizeNow || it.isLocal || it.isAddon || it.isSmb || it.isDav) {
+      return;
+    }
+    if (_webGainCache.containsKey(it.id) || !_webGainBusy.add(it.id)) return;
+    unawaited(() async {
+      try {
+        final id = it.kind == ItemKind.video
+            ? await _officialAudioId(it.id)
+            : it.id;
+        final p = await yt.player(id).timeout(const Duration(seconds: 6));
+        final stream = pickAudioStream(p, AudioQuality.normal, preferMp4: true);
+        final db = stream?.loudnessDb;
+        if (db == null) return;
+        final gain = normalisationGain(db);
+        _webGainCache[it.id] = gain;
+        if (_webGainCache.length > 300) {
+          _webGainCache.remove(_webGainCache.keys.first);
+        }
+        _gains[it.id] = gain;
+        if (current.value?.id == it.id && !loading.value) _applyVolumes();
+      } catch (_) {
+        // No loudness figure: reference gain stays; next play retries.
+      } finally {
+        _webGainBusy.remove(it.id);
+      }
+    }());
+  }
+
+  /// Test hook: the gain currently stored for [id].
+  double? gainForTest(String id) => _gains[id];
 
   /// Fetch YouTube streams in bounded pieces (see [ChunkedHttpSource]).
   /// Off in the widget tests, whose fake player reads the link directly.
@@ -952,7 +1054,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   final Map<String, double> _gains = {};
   double _gainFor(Item? it) =>
-      (it == null ? 1 : (_gains[it.id] ?? 1.0)) * _duck * _appVolume;
+      ((it == null ? 1 : (_gains[it.id] ?? _unknownGain)) * _duck * _appVolume)
+          .clamp(0.0, 1.0)
+          .toDouble();
 
   /// The player's own volume (where the phone's media volume can't be set).
   double _appVolume = 1;
@@ -1444,14 +1548,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           : Duration.zero;
     }
     if (remote != null) {
-      clock.set(position.inMilliseconds);
+      clock.set(position.inMilliseconds, hard: true);
       return remote!.remoteSeek(position);
     }
     _cancelFade(finishIncoming: true);
     if (_restoredAt != null && _cur.processingState == ProcessingState.idle) {
       _restoredAt =
           position; // 1.4.5: restored, not loaded yet: remember the spot
-      clock.set(position.inMilliseconds);
+      clock.set(position.inMilliseconds, hard: true);
       _broadcast(_cur);
       return;
     }
@@ -1459,7 +1563,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final startNow = inGap && _gapLoaded;
     if (startNow) _clearGap();
     await _cur.seek(position);
-    clock.set(position.inMilliseconds);
+    clock.set(position.inMilliseconds, hard: true);
     if (startNow) unawaited(_cur.play());
     seeks.value++; // party sync: a real seek (not a position glitch)
   }
@@ -1535,7 +1639,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _ease = null;
     await _cur.setSpeed(s);
     await _idle.setSpeed(s);
-    clock.set(position.inMilliseconds, speed: s);
+    clock.set(position.inMilliseconds, speed: s, hard: true);
     // just_audio fires its playback event BEFORE updating speed, so a
     // broadcast from that event still carries the old speed; while paused
     // nothing else broadcasts, leaving the lock-screen bar at the old rate
@@ -1800,6 +1904,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     for (final n
         in queueModel.playOrder.skip(queueModel.position + 1).take(2)) {
       webPrefetch!(n, settings.wifiQuality);
+      kickLoudness(n); // its sound level is ready when its turn comes
     }
   }
 
@@ -2749,6 +2854,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     clock.set(
       from,
       playing: true,
+      hard: true,
       speed: settings.speed * (plan?.tempoRatio ?? 1),
     );
     _broadcast(_cur);
