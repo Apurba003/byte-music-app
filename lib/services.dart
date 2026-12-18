@@ -177,7 +177,8 @@ class Services {
       ..off = (() => settings.lyricsOff)
       ..musixmatchKey = (() => settings.musixmatchKey)
       ..addonLyrics = addons.lyrics
-      ..localPath = ((it) => it.id.startsWith('local:') ? it.id.substring(6) : null);
+      ..localPath = ((it) => it.id.startsWith('local:') ? it.id.substring(6) : null)
+      ..canonicalAudio = player.canonicalAudioItem;
     player.onPhoneSpeaker = () => route.info.onPhoneSpeaker;
     // Smooth song change: next song's lyrics are fetched while this one
     // plays (stream + artwork are already prefetched by the player), so
