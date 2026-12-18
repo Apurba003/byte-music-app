@@ -53,6 +53,61 @@
     });
   </script>
   <script>
+    // Byte Media Session bridge: iPhone lock screen controls + background
+    // autoplay. Dart (lib/player/media_session_bridge_web.dart) pushes
+    // metadata/position here and receives taps via window.__byteMediaAction.
+    window.__byteMediaSession = (function () {
+      var installed = false;
+      function act(name, seek) {
+        try { if (window.__byteMediaAction) window.__byteMediaAction(name, seek == null ? null : seek); } catch (e) {}
+      }
+      function handler(name) {
+        return function (details) {
+          var seek = null;
+          if (details) {
+            if (typeof details.seekTime === 'number') seek = details.seekTime;
+            else if (typeof details.seekOffset === 'number') seek = (name === 'seekbackward' ? -1 : 1) * details.seekOffset;
+          }
+          act(name, seek);
+        };
+      }
+      return {
+        install: function () {
+          if (installed) return;
+          installed = true;
+          document.addEventListener('visibilitychange', function () { act(document.hidden ? 'hidden' : 'visible'); });
+          window.addEventListener('pageshow', function () { act('visible'); });
+          if (!('mediaSession' in navigator)) return;
+          var ms = navigator.mediaSession;
+          ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto', 'seekforward', 'seekbackward', 'stop'].forEach(function (a) {
+            try { ms.setActionHandler(a, handler(a)); } catch (e) {}
+          });
+        },
+        update: function (title, artist, album, artwork, playing, position, duration, rate) {
+          if (!('mediaSession' in navigator)) return;
+          var ms = navigator.mediaSession;
+          try {
+            ms.metadata = new MediaMetadata({
+              title: title || 'Byte', artist: artist || '', album: album || '',
+              artwork: artwork ? [{ src: artwork, sizes: '512x512' }] : []
+            });
+          } catch (e) {}
+          try { ms.playbackState = playing ? 'playing' : 'paused'; } catch (e) {}
+          // Position state: Safari throws on rate 0 / position past the end,
+          // and a dead position bar makes iOS drop the lock-screen session.
+          if (duration > 0 && isFinite(duration)) {
+            var pos = Math.min(Math.max(0, position || 0), duration);
+            try {
+              ms.setPositionState({ duration: duration, position: pos, playbackRate: playing ? (rate > 0 ? rate : 1) : 0 });
+            } catch (e) {
+              try { ms.setPositionState({ duration: duration, position: pos, playbackRate: rate > 0 ? rate : 1 }); } catch (e2) {}
+            }
+          }
+        }
+      };
+    })();
+  </script>
+  <script>
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       window.addEventListener('load', function () { navigator.serviceWorker.register('byte_sw.js').catch(function () {}); });
     }
