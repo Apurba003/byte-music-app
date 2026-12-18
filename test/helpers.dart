@@ -146,6 +146,12 @@ class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
 
   /// Loads of matching links fail (like a 403 from the server).
   bool Function(String uri) failLoad = (_) => false;
+
+  /// Play calls for matching links are dropped silently (no error, no
+  /// sound) this many times — the web/lock-screen dropped play() that
+  /// left the next song's thumbnail showing in silence (2.0.13).
+  int Function(String uri) dropPlayTimes = (_) => 0;
+  final Map<String, int> _droppedPlays = {};
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     final p = FakePlayerPlatform(request.id, this);
@@ -188,6 +194,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   double speed = 1, volume = 1;
   ProcessingStateMessage state = ProcessingStateMessage.idle;
   Timer? _end;
+  Timer? _posTimer;
   final List<String> loads = [];
   Map<String, String>? headers;
 
@@ -218,6 +225,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
       _pos = duration!;
       _at = DateTime.now();
       state = ProcessingStateMessage.completed;
+      _posTimer?.cancel();
       _emit();
     });
   }
@@ -225,6 +233,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   /// The stream breaks mid-song (like the connection dropping).
   void failNow([String message = 'SocketException: Connection reset by peer']) {
     _end?.cancel();
+    _posTimer?.cancel();
     _pos = position;
     playing = false;
     state = ProcessingStateMessage.idle;
@@ -275,6 +284,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   /// The stream hangs mid-song: buffering forever, no error.
   void stallNow() {
     _end?.cancel();
+    _posTimer?.cancel();
     _pos = position;
     _at = DateTime.now();
     state = ProcessingStateMessage.buffering;
@@ -284,6 +294,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
   /// The connection ends early and the platform reports the song as finished.
   void endEarlyNow() {
     _end?.cancel();
+    _posTimer?.cancel();
     _pos = position;
     _at = DateTime.now();
     state = ProcessingStateMessage.completed;
@@ -292,6 +303,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
 
   void close() {
     _end?.cancel();
+    _posTimer?.cancel();
     _events.close();
     _data.close();
   }
@@ -335,12 +347,26 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
 
   @override
   Future<PlayResponse> play(PlayRequest request) async {
+    final u = uri ?? '';
+    final drops = owner.dropPlayTimes(u);
+    if ((owner._droppedPlays[u] ?? 0) < drops) {
+      owner._droppedPlays[u] = (owner._droppedPlays[u] ?? 0) + 1;
+      return PlayResponse(); // silently dropped: no error, no sound
+    }
     _pos = position;
     _at = DateTime.now();
     playing = true;
     _data.add(PlayerDataMessage(playing: true));
     _emit();
     _schedule();
+    // Real platforms report position periodically while sounding.
+    _posTimer?.cancel();
+    _posTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (!playing) return;
+      _pos = position;
+      _at = DateTime.now();
+      _emit();
+    });
     return PlayResponse();
   }
 
@@ -350,6 +376,7 @@ class FakePlayerPlatform extends AudioPlayerPlatform {
     _at = DateTime.now();
     playing = false;
     _end?.cancel();
+    _posTimer?.cancel();
     _data.add(PlayerDataMessage(playing: false));
     _emit();
     return PauseResponse();

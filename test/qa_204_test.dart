@@ -370,6 +370,31 @@ void main() {
       timeout: const Timeout(Duration(seconds: 60)),
     );
 
+    test(
+      'foreground auto-advance: dropped play() of next song still sounds '
+      '(thumbnail showed, silence bug)',
+      () async {
+        // Song 2's first two play() calls vanish silently, like web/iOS.
+        fakeAudio.dropPlayTimes = (uri) =>
+            uri.contains('qaBBBBBBBB2') ? 2 : 0;
+        addTearDown(() => fakeAudio.dropPlayTimes = (_) => 0);
+        await p.playItems([
+          s('qaAAAAAAAA1', sec: 2),
+          s('qaBBBBBBBB2', sec: 30),
+          s('qaCCCCCCCC3', sec: 30),
+        ]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        await until(
+          () => p.current.value?.id == 'qaBBBBBBBB2',
+          ms: 15000,
+        );
+        // Metadata/thumbnail already moved; audio must follow by itself.
+        await until(() => playingId('qaBBBBBBBB2'), ms: 15000);
+        expect(p.playing, isTrue);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
     test('shuffle queue still advances on completion', () async {
       await p.playItems([
         s('qaAAAAAAAA1', sec: 2),
