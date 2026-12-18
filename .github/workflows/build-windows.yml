@@ -1,0 +1,76 @@
+# © 2026 Apurba Laskar
+# Byte for Windows: builds on every push to main (same code as Android APK
+# and web — account sync, Liked Download all, lyrics float, fast song
+# change all included), publishes zip + Inno Setup installer to a release.
+name: Build Byte Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version from pubspec
+        shell: bash
+        run: |
+          echo "BYTE_VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: *//; s/+.*//')" >> "$GITHUB_ENV"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter --version
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - run: flutter test
+      - name: Build Windows
+        shell: bash
+        run: |
+          flutter build windows --release -v > build.log 2>&1 || { tail -c 9000 build.log; exit 1; }
+      - name: Check the exe
+        shell: pwsh
+        run: |
+          $exe = "build/windows/x64/runner/Release/Byte.exe"
+          if (!(Test-Path $exe)) { throw "Byte.exe missing" }
+          Get-ChildItem build/windows/x64/runner/Release
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse build/windows/x64/runner/Release dist/Byte
+          Compress-Archive -Path dist/Byte -DestinationPath "dist/Byte-v$env:BYTE_VERSION-windows.zip"
+          Remove-Item -Recurse dist/Byte
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer/byte.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Get-ChildItem dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Byte-windows
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-v${{ env.BYTE_VERSION }}
+          name: Byte ${{ env.BYTE_VERSION }} for Windows
+          body: |
+            Byte for Windows by Apurba Laskar — same as Android/web: account sync, Liked Download all, lyrics floating animation, fast song change.
+            Run Byte-Setup, or unzip and open Byte.exe. If SmartScreen appears: More info → Run anyway.
+          files: dist/*
+          fail_on_unmatched_files: false
