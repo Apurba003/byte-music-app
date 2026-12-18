@@ -189,4 +189,17 @@ void main() {
       expect(await f.length(), 100);
     });
   });
+
+  test('playing song publishes stream info and clears loading (no forever Loading stream)', () async {
+    await p.playItems([s('qaAAAAAAAA1')]);
+    await until(() => playingId('qaAAAAAAAA1'));
+    expect(p.loading.value, isFalse);
+    expect(p.currentStream.value, isNotNull, reason: 'stream info published once playing');
+    // change song: stream info must follow the new song, not stay stale/null
+    await p.playItems([s('qaCCCCCCCC3')]);
+    await until(() => playingId('qaCCCCCCCC3'));
+    expect(p.loading.value, isFalse);
+    expect(p.currentStream.value, isNotNull);
+    expect(p.currentStream.value!.url, contains('qaCCCCCCCC3'));
+  });
 }
