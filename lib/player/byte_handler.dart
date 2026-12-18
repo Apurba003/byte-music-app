@@ -242,7 +242,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// Real web <audio> element state (posMs/paused/readyState) via the
   /// JS bridge; tests override. Null off-web / no element yet.
-  ({int posMs, bool paused, int readyState})? Function() webAudioState = () =>
+  ({int posMs, bool paused, int readyState, String src})? Function() webAudioState = () =>
       MediaSessionBridge.audioState();
 
   /// The listener wants music playing (not paused/stopped by hand). On
@@ -255,6 +255,31 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   bool get lockPlaying => _wantPlaying && !_userStopped;
   int _lastMediaPushMs = 0;
   int _lastEndedActionMs = 0;
+
+  /// Web: stream URL the current song MUST be sounding from, and the
+  /// load token already reloaded once for a src mismatch. Auto-advance
+  /// switched UI+lyrics to Samjhawan while Binte Dil kept sounding
+  /// (Apu video 19:15): nothing verified the element's currentSrc
+  /// actually changed, and the old deck was never paused on the
+  /// same-deck path while the new link was fetched.
+  String? _expectedWebSrc;
+  int _srcReloadToken = -1;
+
+  bool _srcMatches(String actual) {
+    final want = _expectedWebSrc;
+    if (want == null || want.isEmpty || actual.isEmpty) return true;
+    if (actual == want) return true;
+    try {
+      return Uri.decodeFull(actual) == Uri.decodeFull(want);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _setExpectedWebSrc(String? url) {
+    _expectedWebSrc = url;
+    if (webLockMode) MediaSessionBridge.setExpectedSrc(url);
+  }
 
   final ByteEqualizer? equalizer;
 
@@ -591,6 +616,21 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           if (webLockMode) {
             final st = webAudioState();
             if (st == null) return; // no truth signal: never guess-pause
+            // Element sounding a DIFFERENT stream than the current
+            // song = previous song still playing under the new title.
+            // Pause it and reload the current song fresh, once.
+            if (st.src.isNotEmpty && !_srcMatches(st.src)) {
+              unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+              if (_srcReloadToken != token && current.value != null) {
+                _srcReloadToken = token;
+                unawaited(_handleLoadError(
+                  current.value!,
+                  StateError('audio element on previous song'),
+                  Duration.zero,
+                ));
+              }
+              return;
+            }
             // Not paused = the element is sounding (deck/token guards
             // above pin it to this load; a frozen-but-not-paused stall
             // is the watchdog's 6 s job, not a 1.8 s guess). Only a
@@ -1829,6 +1869,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _deckReady = false;
     loading.value = true; // instant feedback on tap (2.0.3)
     currentStream.value = null; // never show the previous song's stream
+    // UI/lyrics switch to the new song NOW, so the old song must go
+    // silent NOW too — not after automix/prepared checks/link fetch.
+    // That window was Apu's 19:15 bug: Samjhawan title+lyrics, Binte
+    // Dil still sounding. Pause (not stop) keeps the iOS-unlocked
+    // element for the same-deck load that follows.
+    _setExpectedWebSrc(null);
+    if (sameDeck) {
+      unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+      unawaited(_idle.pause().then((_) {}, onError: (_) {}));
+    }
     current.value = it;
     sessionSeen.add(it.id);
     if (it.isOnPhone)
@@ -1885,6 +1935,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       } catch (_) {}
       if (token != _loadToken) return;
       currentStream.value = _preparedStream ?? _streamFor[it.id];
+      _setExpectedWebSrc(currentStream.value?.url);
       _deckToken = token;
       _deckReady = _cur.processingState == ProcessingState.ready;
       clock.set(_idleFrom ?? 0, playing: false);
@@ -1899,13 +1950,39 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       // keep playing while the new one is fetched (Apu's bug, worst on
       // web where fetching takes seconds). Pause both decks now, without
       // awaiting them, and fetch in parallel.
-      if (!sameDeck) unawaited(_cur.stop().then((_) {}, onError: (_) {}));
+      // Same-deck (auto-advance/lock): PAUSE the old song NOW, before
+      // fetching the new link. It used to keep sounding under the new
+      // title for the whole fetch — and forever if the load then
+      // failed/retried (Apu 19:15). Pause, not stop: the element stays
+      // the unlocked one iOS trusts for background play.
+      if (sameDeck) {
+        unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+      } else {
+        unawaited(_cur.stop().then((_) {}, onError: (_) {}));
+      }
       unawaited(_idle.stop().then((_) {}, onError: (_) {}));
       _preparedOnIdle = null;
       final src = await _sourceFor(it);
       if (token != _loadToken) return; // user moved on meanwhile
+      if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
       await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
       if (token != _loadToken) return;
+      // Verify the element really switched streams. If currentSrc is
+      // still the previous song, reload once; still wrong = load error
+      // (fresh-link retry), never play the old song under the new title.
+      if (webLockMode && _expectedWebSrc != null) {
+        var st = webAudioState();
+        if (st != null && st.src.isNotEmpty && !_srcMatches(st.src)) {
+          await _cur.pause();
+          await _load(_cur, src, initialPosition: startAt)
+              .timeout(loadTimeout);
+          if (token != _loadToken) return;
+          st = webAudioState();
+          if (st != null && st.src.isNotEmpty && !_srcMatches(st.src)) {
+            throw StateError('audio element did not switch to new song');
+          }
+        }
+      }
       _deckToken = token;
       _deckReady = _cur.processingState == ProcessingState.ready;
       clock.set(
@@ -2020,6 +2097,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           );
           if (token != _loadToken) return;
           await _idle.stop();
+          if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
+          await _cur.pause();
           await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
           if (token != _loadToken) return;
           _deckToken = token;
@@ -2871,6 +2950,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (settings.saveHistory) unawaited(library.addHistory(incoming));
     _automixKick(incoming);
     currentStream.value = _preparedStream ?? _streamFor[incoming.id];
+    _setExpectedWebSrc(currentStream.value?.url);
     final incomingDeck = _cur;
     unawaited(incomingDeck.setVolume(0));
     final from = plan?.incomingFromMs ?? 0;
