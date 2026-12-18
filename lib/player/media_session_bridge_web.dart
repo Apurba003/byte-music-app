@@ -104,7 +104,7 @@ class MediaSessionBridge {
   /// Real <audio> element state [posMs, paused, readyState], or null
   /// when no element/bridge. just_audio_web emits no playback event on
   /// timeupdate, so event position is NOT proof of sound on web.
-  static ({int posMs, bool paused, int readyState})? audioState() {
+  static ({int posMs, bool paused, int readyState, String src})? audioState() {
     try {
       final raw = _js?.callMethod<JSAny?>('audioState'.toJS);
       if (raw == null || !raw.isA<JSArray>()) return null;
@@ -113,14 +113,29 @@ class MediaSessionBridge {
       double numAt(int i) => (list[i] != null && list[i]!.isA<JSNumber>())
           ? (list[i] as JSNumber).toDartDouble
           : 0;
+      final srcRaw = list.length > 3 ? list[3] : null;
       return (
         posMs: (numAt(0) * 1000).round(),
         paused: numAt(1) != 0,
         readyState: numAt(2).round(),
+        src: (srcRaw != null && srcRaw.isA<JSString>())
+            ? (srcRaw as JSString).toDart
+            : '',
       );
     } catch (_) {
       return null;
     }
+  }
+
+  /// Tell the JS bridge which stream URL the CURRENT song must be
+  /// sounding from. The bridge then (a) reports that element's state,
+  /// (b) only forwards 'ended' from that element, and (c) pauses any
+  /// other element still sounding the previous song (Apu 19:15:
+  /// Samjhawan UI/lyrics aa gaya, awaaz Binte Dil ki chal rahi thi).
+  static void setExpectedSrc(String? url) {
+    try {
+      _js?.callMethod<JSAny?>('setExpectedSrc'.toJS, (url ?? '').toJS);
+    } catch (_) {}
   }
 
   static void update({
