@@ -31,16 +31,18 @@ void main() {
 
   for (final web in [false, true]) {
     final label = web ? 'web' : 'phone';
-    testWidgets('$label: Settings shows Downloads / Local Music only on the phone', (t) async {
+    testWidgets('$label: Settings shows Local Music only on the phone, Downloads everywhere', (t) async {
       debugPretendWeb = web;
       await show(t, const SettingsScreen());
-      expect(find.text('Downloads'), web ? findsNothing : findsOneWidget);
+      // Web Download all uses the download quality, so Downloads stays.
+      expect(find.text('Downloads'), findsOneWidget);
       expect(find.text('Local Music'), web ? findsNothing : findsOneWidget);
       expect(find.text('Storage'), findsOneWidget);
       expect(find.byKey(const ValueKey('settings-wear')), web ? findsNothing : findsOneWidget);
       final titles = settingsIndex().map((e) => e.title).toSet();
-      expect(titles.contains('Downloads'), !web);
+      expect(titles.contains('Downloads'), isTrue);
       expect(titles.contains('Local Music'), !web);
+      expect(titles.contains('Automix'), !web);
     });
 
     testWidgets('$label: Library shows Downloads / Local Music only on the phone', (t) async {
