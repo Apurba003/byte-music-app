@@ -474,6 +474,25 @@ void main() {
     );
 
     test(
+      'lock screen state sync: playing shows playing, pause shows paused, play resumes',
+      () async {
+        fakeAudio.durationFor = (_) => const Duration(seconds: 200);
+        await p.playItems([s('qaAAAAAAAA1')]);
+        await until(() => playingId('qaAAAAAAAA1'));
+        expect(p.lockPlaying, isTrue, reason: 'song playing -> lock shows playing');
+        p.handleMediaAction('pause'); // lock-screen pause button
+        await until(() => !anyPlaying());
+        expect(p.lockPlaying, isFalse, reason: 'paused -> lock shows paused');
+        p.handleMediaAction('play'); // lock-screen play button
+        await until(() => playingId('qaAAAAAAAA1'));
+        expect(p.lockPlaying, isTrue);
+        await p.pause(); // in-app pause syncs too
+        expect(p.lockPlaying, isFalse);
+      },
+      timeout: const Timeout(Duration(seconds: 60)),
+    );
+
+    test(
       'going hidden prepares the next song while the page is awake',
       () async {
         fakeAudio.durationFor = (_) => const Duration(seconds: 200);
