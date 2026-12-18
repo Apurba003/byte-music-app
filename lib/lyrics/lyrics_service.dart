@@ -134,8 +134,19 @@ class LyricsService {
         canonical = await canonicalAudio!(song).timeout(const Duration(milliseconds: 2500));
       } catch (_) {}
     }
-    final explicit = durationSec != null && (durationIsPlaying || durationSec != song.durationSec);
-    final effectiveDuration = explicit ? durationSec : (canonical?.durationSec ?? durationSec);
+    var explicit = durationSec != null && (durationIsPlaying || durationSec != song.durationSec);
+    var effectiveDuration = explicit ? durationSec : (canonical?.durationSec ?? durationSec);
+    // The catalogue/canonical length, for the fallback below.
+    final catalogueDuration = canonical?.durationSec ?? song.durationSec;
+    // 2.0.16: a playing length >20 s from the catalogue is not this cut
+    // (stale/preview duration, fallback stream of another version):
+    // providers filter by duration ±4 s, so asking at that length only
+    // earns "none" from every source and lyrics vanish. Ask at the
+    // catalogue length directly (caption-align shifts timings if needed).
+    if (explicit && catalogueDuration != null && effectiveDuration != null && (effectiveDuration - catalogueDuration).abs() > 20) {
+      explicit = false;
+      effectiveDuration = catalogueDuration;
+    }
     final targetId = canonical?.id ?? song.id;
     // "ly3": keyed by canonical id + effective duration, so the video cut
     // and the audio cut never share timings, and a duration correction
@@ -144,7 +155,10 @@ class LyricsService {
     final cached = cache.read(key);
     if (cached != null) {
       final l = _decode(cached);
-      if (l != null) return l;
+      // A non-synced answer cached under a playing-stream length that
+      // differs from the catalogue may be the 2.0.15 duration-filter
+      // miss (see fallback below); re-ask instead of serving it forever.
+      if (l != null && !(explicit && catalogueDuration != null && catalogueDuration != effectiveDuration && l.kind != LyricsKind.synced)) return l;
     }
     // Ask every source at once, then pick timings made for THIS version.
     // 2.0.7: never wait for the slowest source — a synced result timed
@@ -153,9 +167,33 @@ class LyricsService {
     // used to leave "Loading lyrics…" up for 25 s+; Apu's video).
     final ids = activeOrder;
     final base = canonical ?? song;
-    final target = Item.fromJson({...base.toJson(), 'id': targetId, 'k': ItemKind.song.name, if (effectiveDuration != null) 'd': effectiveDuration});
+    var target = Item.fromJson({...base.toJson(), 'id': targetId, 'k': ItemKind.song.name, if (effectiveDuration != null) 'd': effectiveDuration});
+    final started = DateTime.now();
     final got = await _raceProviders(ids, target, effectiveDuration);
     var result = pickLyrics([for (var i = 0; i < ids.length; i++) (ids[i], got[i])], effectiveDuration);
+    // 2.0.16: providers filter hard by duration (±4 s), so a playing-stream
+    // length far from the catalogue (fallback stream of another cut, a
+    // stale/preview duration) made every source answer "none" and lyrics
+    // vanished entirely. If nothing synced is timed for the playing
+    // length, re-ask at the catalogue length: synced lyrics for the
+    // catalogue cut beat no lyrics. Only when the first ask answered
+    // quickly (a duration rejection is fast; a slow timeout would just
+    // double the wait past the pane's deadline).
+    final matchedPlaying = got.any((l) =>
+        l.kind == LyricsKind.synced && l.durationMs != null && effectiveDuration != null && (l.durationMs! / 1000 - effectiveDuration).abs() <= 4);
+    if (explicit &&
+        catalogueDuration != null &&
+        catalogueDuration != effectiveDuration &&
+        !matchedPlaying &&
+        DateTime.now().difference(started) < const Duration(seconds: 4)) {
+      final retryTarget = Item.fromJson({...base.toJson(), 'id': targetId, 'k': ItemKind.song.name, 'd': catalogueDuration});
+      final retryGot = await _raceProviders(ids, retryTarget, catalogueDuration);
+      final retry = pickLyrics([for (var i = 0; i < ids.length; i++) (ids[i], retryGot[i])], catalogueDuration);
+      if (retry.kind == LyricsKind.synced || result.kind == LyricsKind.none) {
+        result = retry;
+        target = retryTarget;
+      }
+    }
     var cacheable = result.kind != LyricsKind.none;
     if (result.kind == LyricsKind.synced && !song.isLocal && !_timedToThisUpload.contains(result.source)) {
       final aligned = await _alignCached(target, result, key);
