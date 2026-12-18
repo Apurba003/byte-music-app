@@ -20,7 +20,7 @@ class CoverCache {
   static Future<Uint8List?> Function(String url) fetch = _download;
 
   static Future<void> init(Directory base) async {
-    final d = Directory('${base.path}/covers');
+    final d = Directory('${base.path}${Platform.pathSeparator}covers');
     try {
       await d.create(recursive: true);
       dir = d;
@@ -31,7 +31,7 @@ class CoverCache {
   static File? fileFor(String url) {
     final d = dir;
     if (d == null) return null;
-    return File('${d.path}/${sha1.convert(utf8.encode(url))}.img');
+    return File('${d.path}${Platform.pathSeparator}${sha1.convert(utf8.encode(url))}.img');
   }
 
   /// The picture's bytes: from the phone when it has them, else downloaded

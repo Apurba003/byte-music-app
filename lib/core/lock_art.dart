@@ -16,6 +16,11 @@ import 'cover_cache.dart';
 import 'models.dart';
 
 class LockArt {
+  /// One separator everywhere (Windows listSync/Uri paths use '\\', joins
+  /// used '/': pinned/prune comparisons then never matched on Windows).
+  static String norm(String p) => p.replaceAll('/', Platform.pathSeparator).replaceAll('\\', Platform.pathSeparator);
+  static String join(String a, String b) => '${norm(a)}${Platform.pathSeparator}$b';
+
   /// The smallest side the lock screen card is happy with.
   static const minSide = 720;
 
@@ -31,7 +36,7 @@ class LockArt {
   static Directory? get dir {
     if (dirOverride != null) return dirOverride;
     final c = CoverCache.dir;
-    return c == null ? null : Directory('${c.path}/lock');
+    return c == null ? null : Directory(join(c.path, 'lock'));
   }
 
   /// Reads one picture's bytes: phone first, then the web (tests swap it).
@@ -51,7 +56,7 @@ class LockArt {
     if (d == null) return null;
     final k = _key(it.id);
     for (final name in ['$k.jpg', '$k.png', '$k.lo.png']) {
-      final f = File('${d.path}/$name');
+      final f = File(join(d.path, name));
       if (f.existsSync() && f.lengthSync() > 0) return f;
     }
     return null;
@@ -112,7 +117,7 @@ class LockArt {
         if (square && w >= minSide) {
           // Already what the lock screen wants: keep the original file.
           img.dispose();
-          out = File('${d.path}/$k.${_isPng(b) ? 'png' : 'jpg'}');
+          out = File(join(d.path, '$k.${_isPng(b) ? 'png' : 'jpg'}'));
           await _writeAtomic(out, b);
         } else {
           final src = CoverCache.squareCrop(w, h, letterboxed: isLetterboxedThumb(url));
@@ -123,10 +128,10 @@ class LockArt {
           img.dispose();
           sq.dispose();
           if (png == null) continue;
-          out = File('${d.path}/$k.${full ? 'png' : 'lo.png'}');
+          out = File(join(d.path, '$k.${full ? 'png' : 'lo.png'}'));
           await _writeAtomic(out, png.buffer.asUint8List());
         }
-        if (full && have != null && have.path != out.path && !pinned.contains(have.path)) {
+        if (full && have != null && have.path != out.path && !pinned.contains(norm(have.path))) {
           try {
             await have.delete();
           } catch (_) {}
@@ -151,8 +156,8 @@ class LockArt {
   static void use(String path, {String? previous}) {
     pinned
       ..clear()
-      ..add(path);
-    if (previous != null && previous != path) pinned.add(previous);
+      ..add(norm(path));
+    if (previous != null && norm(previous) != norm(path)) pinned.add(norm(previous));
     try {
       File(path).setLastModifiedSync(DateTime.now());
     } catch (_) {}
@@ -179,7 +184,7 @@ class LockArt {
       files.sort((a, b) => b.$2.compareTo(a.$2));
       var kept = 0;
       for (final (f, _) in files) {
-        if (pinned.contains(f.path)) continue;
+        if (pinned.contains(norm(f.path))) continue;
         if (kept < keep) {
           kept++;
           continue;
@@ -192,9 +197,9 @@ class LockArt {
   }
 
   static Future<Uint8List?> _read(String url) async {
-    if (url.startsWith('file:') || url.startsWith('/')) {
+    if (url.startsWith('file:') || url.startsWith('/') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(url)) {
       try {
-        final f = url.startsWith('/') ? File(url) : File(Uri.parse(url).toFilePath());
+        final f = url.startsWith('file:') ? File(Uri.parse(url).toFilePath()) : File(url);
         return await f.readAsBytes();
       } catch (_) {
         return null;
