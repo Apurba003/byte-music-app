@@ -1062,21 +1062,29 @@ class _NerdStats extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final h = Services.i.player;
-    return ValueListenableBuilder(
-      valueListenable: h.currentStream,
-      builder: (context, st, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([h.currentStream, h.loading, h.current]),
+      builder: (context, _) {
+        final st = h.currentStream.value;
         final it = h.current.value;
         String line;
         if (it != null && it.isLocal) {
           line = '${it.isDav ? 'Your server' : 'Local file'} · ${it.id.split('.').last.toUpperCase()}';
         } else if (st == null) {
-          line = it != null && Services.i.library.isDownloaded(it.id) ? 'Downloaded file' : 'Loading stream…';
+          // "Loading" only while actually loading — a playing song must
+          // never claim it is still loading (Apu's video, 18 Dec).
+          line = it != null && Services.i.library.isDownloaded(it.id)
+              ? 'Downloaded file'
+              : h.loading.value
+                  ? 'Loading stream…'
+                  : 'Online stream';
         } else {
           final codec = RegExp(r'codecs="([^"]+)"').firstMatch(st.mime)?.group(1) ?? st.mime;
           final kb = (st.bitrate / 1000).round();
           final size = st.contentLength == null ? '' : ' · ${(st.contentLength! / 1048576).toStringAsFixed(1)} MB';
           final loud = st.loudnessDb == null ? '' : ' · ${st.loudnessDb!.toStringAsFixed(1)} dB';
-          line = '${codec.toUpperCase()} · $kb kbps · itag ${st.itag}$size$loud · ${st.client}';
+          final tag = st.itag == 0 ? '' : ' · itag ${st.itag}';
+          line = '${codec.toUpperCase()} · $kb kbps$tag$size$loud · ${st.client}';
         }
         return Padding(
           padding: const EdgeInsets.only(top: 2),
