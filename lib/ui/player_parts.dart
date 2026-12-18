@@ -1200,8 +1200,8 @@ Future<void> showPlayerMore(BuildContext context, Item it) {
               row(Icons.playlist_add_rounded, 'Add to playlist', () => addToPlaylistSheet(context, [it])),
               if (!it.isLocal && s.downloads.supported && !s.library.isDownloaded(it.id))
                 row(Icons.download_rounded, 'Download', () {
-                  s.downloads.enqueue([it]);
-                  toast(context, 'Downloading…');
+                  final n = s.downloads.enqueue([it]);
+                  toast(context, n == 0 ? 'Already downloaded' : 'Downloading…');
                 }),
               row(
                 sleepMode == SleepMode.off ? Icons.bedtime_outlined : Icons.bedtime_rounded,

@@ -480,8 +480,8 @@ Future<void> showItemMenu(BuildContext context, Item item) async {
                   downloaded
                       ? _menu(ctx, Icons.delete_outline_rounded, 'Remove download', () => s.downloads.delete(item.id))
                       : _menu(ctx, Icons.download_rounded, 'Download', () {
-                          s.downloads.enqueue([item]);
-                          toast(context, 'Downloading…');
+                          final n = s.downloads.enqueue([item]);
+                          toast(context, n == 0 ? 'Already downloaded' : 'Downloading…');
                         }),
                 if (item.albumId != null && item.kind != ItemKind.episode)
                   _menu(
