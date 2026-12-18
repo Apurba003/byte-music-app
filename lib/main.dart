@@ -129,6 +129,7 @@ Future<void> main() async {
     final webFallback = WebStreamFallback();
     ByteAudioHandler.webFallbackUrl = webFallback.urlFor;
     ByteAudioHandler.webPrefetch = webFallback.prefetch;
+    ByteAudioHandler.webInvalidate = webFallback.invalidate;
     webFallback.warmUp(); // catalogue connection ready before first tap
     Downloads.webUrlFor = webFallback.urlFor; // web Download all
   }
