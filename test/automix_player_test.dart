@@ -147,11 +147,11 @@ void main() {
     expect(quietAt, isNotNull);
     expect(startedAt.difference(quietAt!).inMilliseconds, inInclusiveRange(2300, 3300), reason: '~2.5 s of quiet');
     final inDeck = deckOf('mixAAAAAAA2');
-    // from its first sound (600 ms in), normal tempo, matched loudness (-14 LUFS: no turn-down)
+    // from its first sound (600 ms in), normal tempo, matched loudness (-14 LUFS sits at headroom level)
     expect(inDeck.position.inMilliseconds, lessThan(600 + 500));
     expect(inDeck.position.inMilliseconds, greaterThanOrEqualTo(550));
     expect(inDeck.speed, 1.0);
-    expect(inDeck.volume, closeTo(1.0, 0.001));
+    expect(inDeck.volume, closeTo(loudnessGain(-14), 0.001));
   });
 
   test('skip during a blend: the old song stops, no stuck tempo or bass cut, next song plays', () async {
@@ -174,8 +174,8 @@ void main() {
     await until(() => playingDecks().length == 1 && playingDecks().first.uri!.contains('skpAAAAAAA3'));
     final d = playingDecks().first;
     expect(d.speed, 1.0);
-    // full volume again (YouTube's loudness figure until the analysis is in)
-    await until(() => d.volume > 0.69);
+    // normalized volume again (YouTube loudness +3 dB → gain 0.5)
+    await until(() => d.volume > 0.49 && d.volume < 0.6);
   });
 
   test('seek during a blend: blend ends cleanly on the new song', () async {

@@ -69,7 +69,7 @@ void main() {
     final again = await LyricsService(FakeNet((r, b) => throw Exception('x')), InnerTube(net), cache: cache).forItem(song);
     expect(again.hasWordTimings, isTrue);
     expect(again.lines.first.words!.map((w) => w.endMs), [2000, 3000]);
-    expect(jsonDecode(cache.read('ly2:${song.id}')!)['k'], 'synced');
+    expect(jsonDecode(cache.read('ly3:${song.id}:262')!)['k'], 'synced');
   });
 
   test('cleanTitle / cleanArtist', () {

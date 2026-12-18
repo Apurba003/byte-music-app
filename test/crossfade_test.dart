@@ -36,10 +36,13 @@ void main() {
     expect(sleepFadeVolume(0), 0);
   });
 
-  test('loudness normalisation only turns loud tracks down', () {
-    expect(normalisationGain(null), 1);
-    expect(normalisationGain(-3), 1);
-    expect(normalisationGain(6), closeTo(0.501, 0.001));
-    expect(normalisationGain(40), 0.25);
+  test('loudness normalisation: quiet boosted, loud turned down, one level', () {
+    // 3 dB headroom: reference sits at 0.71 so quiet songs can come up.
+    expect(normalisationGain(null), closeTo(0.708, 0.001));
+    expect(normalisationGain(0), closeTo(0.708, 0.001));
+    expect(normalisationGain(-3), 1.0, reason: 'quiet song boosted to full');
+    expect(normalisationGain(-12), 1.0, reason: 'boost capped, never > 1');
+    expect(normalisationGain(6), closeTo(0.355, 0.001));
+    expect(normalisationGain(40), 0.18);
   });
 }
