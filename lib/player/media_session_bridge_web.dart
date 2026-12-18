@@ -50,6 +50,37 @@ class MediaSessionBridge {
     } catch (_) {}
   }
 
+  /// Actions the JS bridge queued (lock-screen taps, visibility) that
+  /// the Dart callback may have missed — e.g. the callback registration
+  /// raced, or iOS delivered the tap while Dart was suspended. The
+  /// handler drains this on every tick, so a lock-screen pause/play is
+  /// never silently lost (Apu: lock screen se pause/play kaam nahi kar
+  /// raha, app mein jaane par kaam kar raha hai).
+  static List<({String action, double? seek})> drain() {
+    try {
+      final raw = _js?.callMethod<JSAny?>('drain'.toJS);
+      if (raw == null || !raw.isA<JSArray>()) return const [];
+      final list = (raw as JSArray).toDart;
+      final out = <({String action, double? seek})>[];
+      for (final e in list) {
+        if (e == null || !e.isA<JSArray>()) continue;
+        final pair = (e as JSArray).toDart;
+        if (pair.isEmpty) continue;
+        final name = pair[0];
+        if (name == null || !name.isA<JSString>()) continue;
+        double? seek;
+        if (pair.length > 1) {
+          final s = pair[1];
+          if (s != null && s.isA<JSNumber>()) seek = (s as JSNumber).toDartDouble;
+        }
+        out.add((action: (name as JSString).toDart, seek: seek));
+      }
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
   static void update({
     required String title,
     required String artist,

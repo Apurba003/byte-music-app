@@ -230,6 +230,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// play/pause (tests assert this exact state).
   bool get lockPlaying => _wantPlaying && !_userStopped;
   int _lastMediaPushMs = 0;
+  int _lastEndedActionMs = 0;
 
   final ByteEqualizer? equalizer;
 
@@ -530,6 +531,21 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         );
       case 'stop':
         unawaited(stop());
+      case 'ended':
+        // The web audio element itself reported the end (JS bridge):
+        // advance even if just_audio's completed event was coalesced
+        // in the background. Guards keep it to exactly one advance:
+        // a stray duplicate 'ended' right after the hand-off (old
+        // element + new element both reporting) must not skip again.
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (_wantPlaying &&
+            !_ending &&
+            _endedToken != _loadToken &&
+            !loading.value &&
+            nowMs - _lastEndedActionMs > 1500) {
+          _lastEndedActionMs = nowMs;
+          unawaited(_onTrackEnded());
+        }
       case 'visible':
         _resumeIfWanted();
       case 'hidden':
@@ -680,6 +696,17 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// tapping Next starts instantly instead of waiting on the catalogue.
   static void Function(Item it, AudioQuality q)? webPrefetch;
 
+  /// Web build: drop a cached direct link that failed/was wrong, so a
+  /// retry searches fresh instead of replaying the same dead link.
+  static Future<void> Function(String id)? webInvalidate;
+
+  /// Last direct web link handed out, and for which song. If a different
+  /// song resolves to the identical link, the catalogue matched the
+  /// wrong song — on the lock screen that sounded like the first song
+  /// repeating instead of the next one (Apu, 18 Dec).
+  String? _lastWebUrl;
+  String? _lastWebId;
+
   /// Addon and SMB songs: the app wires these up (see services.dart).
   Future<AudioSource?> Function(Item it)? externalSource;
 
@@ -727,10 +754,29 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       final q = qualityOverride ?? settings.wifiQuality;
       _gains[it.id] = 1.0;
       try {
-        final direct = await webFallbackUrl
+        var direct = await webFallbackUrl
             ?.call(it, q)
-            .timeout(const Duration(seconds: 6));
+            .timeout(const Duration(seconds: 8));
+        // Same link as the previous, different song = wrong catalogue
+        // match. Drop it and search once more; if it still resolves to
+        // the identical link, fall through to the server address rather
+        // than replaying the previous song under a new title.
+        if (direct != null &&
+            direct.toString() == _lastWebUrl &&
+            _lastWebId != null &&
+            _lastWebId != it.id) {
+          await webInvalidate?.call(it.id);
+          direct = await webFallbackUrl
+              ?.call(it, q)
+              .timeout(const Duration(seconds: 8));
+          if (direct != null && direct.toString() == _lastWebUrl) {
+            await webInvalidate?.call(it.id);
+            direct = null;
+          }
+        }
         if (direct != null) {
+          _lastWebUrl = direct.toString();
+          _lastWebId = it.id;
           // Publish stream info like the Android resolver does, or the
           // player line stays on "Loading stream…" while playing.
           _noteStream(
@@ -1719,6 +1765,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         final failed = currentStream.value?.client;
         if (failed != null && failed.isNotEmpty) _failedClients.add(failed);
         resolver.forget(it.id);
+        // Web: the cached direct link is what just failed — drop it so
+        // this retry searches fresh (and can land on another quality /
+        // version) instead of replaying the same dead link 3 times.
+        if (kIsWeb) await webInvalidate?.call(it.id);
         try {
           // Fresh link every try, clients that already failed go last,
           // quality steps down as attempts mount (2.0: songs stopping
@@ -1780,17 +1830,26 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
       error.value = msg;
       _broadcast(_cur);
-      // Don't get stuck on one broken song: move on after a beat, and say so.
+      // Don't get stuck on one broken song: move on after a beat, and say
+      // so. At the queue end there is nowhere to skip to — still say so
+      // and stop cleanly instead of sitting silent/stuck (Apu: kuch song
+      // play hi nahi ho raha tha, no message).
       final id = it.id;
       Future.delayed(const Duration(milliseconds: 1800), () {
         // Paused while it fetched: don't skip-and-play behind their back.
         if (current.value?.id == id &&
             token == _loadToken &&
             _heldLoadToken != token &&
-            error.value != null &&
-            queueModel.peekNext(userInitiated: true) != null) {
-          notice.value = 'Couldn\'t play ${it.title}, skipped';
-          skipToNext();
+            error.value != null) {
+          if (queueModel.peekNext(userInitiated: true) != null) {
+            notice.value = 'Couldn\'t play ${it.title}, skipped';
+            skipToNext();
+          } else {
+            notice.value = 'Couldn\'t play ${it.title}';
+            _wantPlaying = false;
+            _pushMediaSession(force: true);
+            _broadcast(_cur);
+          }
         }
       });
     } finally {
@@ -2108,6 +2167,18 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         return;
       }
       if (queueModel.next()) {
+        // Lock-screen repeat guard: with repeat off, auto-advance must
+        // land on a DIFFERENT song. If the queue's next entry is the
+        // same song again (duplicate in queue/radio refill), step past
+        // duplicates while a distinct song exists — Apu: dusra song
+        // play nahi ho raha, pehla hi repeat ho raha hai.
+        var guard = 0;
+        while (ended != null &&
+            queueModel.current?.id == ended.id &&
+            queueModel.peekNext(userInitiated: true) != null &&
+            guard++ < queueModel.length) {
+          if (!queueModel.next(userInitiated: true)) break;
+        }
         await _playCurrent(
           afterGap: _gapBetween(ended, queueModel.current),
           autoAdvance: true,
@@ -2137,6 +2208,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   // ── 4 times a second: prepare next deck, run crossfades, sleep timer ──
   Future<void> _onTick() async {
+    // Lock-screen actions the JS bridge queued but the callback missed
+    // (registration race / Dart suspended when iOS delivered the tap).
+    if (webLockMode) {
+      for (final a in MediaSessionBridge.drain()) {
+        handleMediaAction(a.action, seekSeconds: a.seek);
+      }
+    }
     _maybeSaveResume(); // 1.4.5: last song + spot survive Byte being closed
     final p = _cur;
     if (_deckToken == _loadToken && p.processingState == ProcessingState.ready)
