@@ -240,6 +240,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Is the page hidden (lock screen / background)? Tests override.
   bool Function() pageHidden = () => MediaSessionBridge.hidden;
 
+  /// Real web <audio> element state (posMs/paused/readyState) via the
+  /// JS bridge; tests override. Null off-web / no element yet.
+  ({int posMs, bool paused, int readyState})? Function() webAudioState = () =>
+      MediaSessionBridge.audioState();
+
   /// The listener wants music playing (not paused/stopped by hand). On
   /// returning to the app, a wanted-but-silent player resumes/advances.
   bool _wantPlaying = false;
@@ -303,18 +308,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _idle = make();
     for (final p in [_cur, _idle]) {
       _subs.add(
-        p.playbackEventStream.listen(
-          (e) {
-            // Raw platform position: just_audio's `position`/`playing`
-            // interpolate from intent, so a silently dropped play() still
-            // "advances" — the event's own updatePosition is the truth
-            // (thumbnail showed, timestamp ran, no sound: 2.0.13).
-            _eventPosMs[p] = e.updatePosition.inMilliseconds;
-            _eventAtMs[p] = DateTime.now().millisecondsSinceEpoch;
-            _broadcast(p);
-          },
-          onError: (Object e, StackTrace st) => _onPlayerError(p, e),
-        ),
+        p.playbackEventStream.listen((e) {
+          // Raw platform position: just_audio's `position`/`playing`
+          // interpolate from intent, so a silently dropped play() still
+          // "advances" — the event's own updatePosition is the truth
+          // (thumbnail showed, timestamp ran, no sound: 2.0.13).
+          _eventPosMs[p] = e.updatePosition.inMilliseconds;
+          _eventAtMs[p] = DateTime.now().millisecondsSinceEpoch;
+          _broadcast(p);
+        }, onError: (Object e, StackTrace st) => _onPlayerError(p, e)),
       );
       // just_audio 0.10 reports a stream that breaks mid-song here (not as a
       // stream error), so this is what catches a dropped connection.
@@ -323,7 +325,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     _tick = Timer.periodic(const Duration(milliseconds: 250), (_) => _onTick());
     if (kIsWeb) {
-      MediaSessionBridge.onAction = (a, seek) => handleMediaAction(a, seekSeconds: seek);
+      MediaSessionBridge.onAction = (a, seek) =>
+          handleMediaAction(a, seekSeconds: seek);
       MediaSessionBridge.install();
     }
     queueModel.repeat =
@@ -558,23 +561,49 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // only completes when playback ends/pauses), and retry if it didn't.
     if (attempt < 4) {
       // just_audio's `playing` is intent, not sound: it reads true even
-      // when the platform dropped the play. Position advancing is proof.
+      // when the platform dropped the play. Position advancing is proof
+      // — but ONLY a truthful position. On web just_audio_web emits no
+      // playback event on timeupdate (only progress/state changes), so
+      // _eventPosMs stays frozen during perfectly healthy playback;
+      // judging by it pause/play-nudged a sounding song every ~900 ms
+      // (Apu: music ruk ruk ke chal raha hai, 2.0.13/2.0.14). On web the
+      // JS bridge reads currentTime/paused off the element itself:
+      // not-paused = sounding, never interrupt it. A dropped play
+      // leaves the element paused — that, and only that, retries.
       final deck = _cur;
       final posAtCall = _eventPosMs[deck] ?? 0;
-      Future<void>.delayed(const Duration(milliseconds: 900), () {
-        if (token == _loadToken &&
-            _wantPlaying &&
-            !loading.value &&
-            !inGap &&
-            !_fading &&
-            _deckToken == token &&
-            _cur == deck &&
-            _cur.processingState != ProcessingState.completed &&
-            _cur.processingState != ProcessingState.idle &&
-            (_eventPosMs[deck] ?? 0) - posAtCall < 200) {
-          _playDeck(token, attempt: attempt + 1);
-        }
-      });
+      Future<void>.delayed(
+        Duration(milliseconds: webLockMode ? 1800 : 900),
+        () {
+          if (token != _loadToken ||
+              !_wantPlaying ||
+              loading.value ||
+              inGap ||
+              _fading ||
+              _deckToken != token ||
+              _cur != deck ||
+              _cur.processingState == ProcessingState.completed ||
+              _cur.processingState == ProcessingState.idle ||
+              _cur.processingState == ProcessingState.buffering ||
+              _cur.processingState == ProcessingState.loading) {
+            return;
+          }
+          if (webLockMode) {
+            final st = webAudioState();
+            if (st == null) return; // no truth signal: never guess-pause
+            // Not paused = the element is sounding (deck/token guards
+            // above pin it to this load; a frozen-but-not-paused stall
+            // is the watchdog's 6 s job, not a 1.8 s guess). Only a
+            // paused element proves the play() was dropped.
+            if (!st.paused) return;
+            _playDeck(token, attempt: attempt + 1);
+            return;
+          }
+          if ((_eventPosMs[deck] ?? 0) - posAtCall < 200) {
+            _playDeck(token, attempt: attempt + 1);
+          }
+        },
+      );
     }
   }
 
@@ -2479,8 +2508,13 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // and reads true for a dropped play). Near the end is excluded: the
     // completion/backup-advance path owns that.
     final silentDurMs = p.duration?.inMilliseconds;
-    final rawPosMs = _eventPosMs[p] ?? 0;
+    // Web truth is the element itself (see _playDeckNow): event
+    // position is sparse/frozen while sounding, and nudging on it
+    // stuttered healthy playback. No bridge state = no nudge.
+    final webSt = webLockMode ? webAudioState() : null;
+    final rawPosMs = webLockMode ? (webSt?.posMs ?? -1) : (_eventPosMs[p] ?? 0);
     if (_wantPlaying &&
+        (!webLockMode || webSt != null) &&
         remote == null &&
         !loading.value &&
         !inGap &&
@@ -2497,17 +2531,25 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         _silentPosMs = rawPosMs;
         _silentSince = DateTime.now();
       }
-      if (DateTime.now().difference(_silentSince!) >
-          const Duration(milliseconds: 2500)) {
+      final silentFor = DateTime.now().difference(_silentSince!);
+      // Element paused while wanted = dropped play: nudge at 2.5 s.
+      // Element not paused but currentTime frozen is a rarer true
+      // stall: give buffering a full 6 s before touching it, so a
+      // healthy song is never pause/play-interrupted.
+      final silentLimit = (webLockMode && !(webSt?.paused ?? true))
+          ? const Duration(seconds: 6)
+          : const Duration(milliseconds: 2500);
+      if (silentFor > silentLimit) {
         _silentSince = DateTime.now();
         _silentNudges++;
         // Escalate to a reload only when platform events are arriving
         // yet the raw position is frozen (truly stuck). If events are
         // sparse on this platform, keep nudging play (harmless when
         // already sounding) instead of reloading a healthy song.
-        final eventsFresh =
-            DateTime.now().millisecondsSinceEpoch - (_eventAtMs[p] ?? 0) <
-            3000;
+        final eventsFresh = webLockMode
+            ? (webSt?.paused ?? false)
+            : DateTime.now().millisecondsSinceEpoch - (_eventAtMs[p] ?? 0) <
+                  3000;
         if (_silentNudges <= 3 || !eventsFresh) {
           if (_silentNudges > 6) _silentNudges = 0;
           _playDeck(_loadToken);
@@ -3022,7 +3064,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // Web lock screen: speed 0 reads as paused to iOS and kills the
         // session during the hand-off; report the real rate while playing
         // is intended (position itself stays frozen in the clock).
-        speed: (loading.value ||
+        speed:
+            (loading.value ||
                 !_deckIsCurrent ||
                 (inGap && !p.playing) ||
                 p.processingState == ProcessingState.buffering ||
@@ -3143,7 +3186,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final fromWeb = webLockMode
         ? ResumePoint.decode(MediaSessionBridge.loadResume())
         : null;
-    final r = (fromWeb != null &&
+    final r =
+        (fromWeb != null &&
             (fromHive == null || fromWeb.savedAt.isAfter(fromHive.savedAt)))
         ? fromWeb
         : fromHive;
@@ -3162,9 +3206,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // Saved in the last seconds of the song: reopening at the very end
     // would instantly skip; restart that song instead.
     final durMs = (it.durationSec ?? 0) * 1000;
-    final posMs = (durMs > 0 && r.positionMs > durMs - 3000)
-        ? 0
-        : r.positionMs;
+    final posMs = (durMs > 0 && r.positionMs > durMs - 3000) ? 0 : r.positionMs;
     _restoredAt = Duration(milliseconds: posMs);
     playingFrom.value = r.from;
     current.value = it;

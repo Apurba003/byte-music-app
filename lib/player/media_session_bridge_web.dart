@@ -71,7 +71,8 @@ class MediaSessionBridge {
         double? seek;
         if (pair.length > 1) {
           final s = pair[1];
-          if (s != null && s.isA<JSNumber>()) seek = (s as JSNumber).toDartDouble;
+          if (s != null && s.isA<JSNumber>())
+            seek = (s as JSNumber).toDartDouble;
         }
         out.add((action: (name as JSString).toDart, seek: seek));
       }
@@ -86,14 +87,42 @@ class MediaSessionBridge {
   /// writes land before pagehide returns (Apu: web app close karte hi
   /// gaana band — reopen par wahi gaana/spot/queue wapas aana chahiye).
   static void saveResume(String json) {
-    try { _js?.callMethod<JSAny?>('saveResume'.toJS, json.toJS); } catch (_) {}
+    try {
+      _js?.callMethod<JSAny?>('saveResume'.toJS, json.toJS);
+    } catch (_) {}
   }
+
   static String? loadResume() {
     try {
       final v = _js?.callMethod<JSAny?>('loadResume'.toJS);
       return (v != null && v.isA<JSString>()) ? (v as JSString).toDart : null;
-    } catch (_) { return null; }
+    } catch (_) {
+      return null;
+    }
   }
+
+  /// Real <audio> element state [posMs, paused, readyState], or null
+  /// when no element/bridge. just_audio_web emits no playback event on
+  /// timeupdate, so event position is NOT proof of sound on web.
+  static ({int posMs, bool paused, int readyState})? audioState() {
+    try {
+      final raw = _js?.callMethod<JSAny?>('audioState'.toJS);
+      if (raw == null || !raw.isA<JSArray>()) return null;
+      final list = (raw as JSArray).toDart;
+      if (list.length < 3) return null;
+      double numAt(int i) => (list[i] != null && list[i]!.isA<JSNumber>())
+          ? (list[i] as JSNumber).toDartDouble
+          : 0;
+      return (
+        posMs: (numAt(0) * 1000).round(),
+        paused: numAt(1) != 0,
+        readyState: numAt(2).round(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   static void update({
     required String title,
     required String artist,
