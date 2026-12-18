@@ -21,7 +21,7 @@ String hiResArt(String url, {int px = 1080}) {
 /// (the same one the system media panel shows), else the web picture.
 ImageProvider defaultLockImage(String url) {
   if (url.startsWith('file:')) return FileImage(File(Uri.parse(url).toFilePath()));
-  if (url.startsWith('/')) return FileImage(File(url));
+  if (url.startsWith('/') || RegExp(r'^[A-Za-z]:[\\/]').hasMatch(url)) return FileImage(File(url));
   return NetworkImage(url);
 }
 
