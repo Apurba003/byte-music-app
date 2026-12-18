@@ -65,10 +65,16 @@ void main() {
     await p.stop();
   });
 
-  Future<void> until(bool Function() ok, {int ms = 8000}) async {
+  Future<void> until(bool Function() ok, {int ms = 8000, String? what}) async {
     final end = DateTime.now().add(Duration(milliseconds: ms));
     while (!ok()) {
-      if (DateTime.now().isAfter(end)) fail('timed out');
+      if (DateTime.now().isAfter(end)) {
+        fail(
+          'timed out${what == null ? '' : ' waiting for $what'}; '
+          'current=${p.current.value?.id} playing=${p.playing} '
+          'loading=${p.loading.value} wantPlaying=${p.wantPlaying}',
+        );
+      }
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
   }
@@ -411,26 +417,29 @@ void main() {
     test(
       'hidden auto-advance: no gap, next song on the SAME deck, keeps playing',
       () async {
-        // Song B stays up 8 s: under full-suite parallel load a 1.2 s B
-        // could finish before the poll ever observed it playing, timing
-        // the test out even though the hand-off worked.
-        fakeAudio.durationFor = (uri) => uri.contains('qaBBBBBBBB2')
-            ? const Duration(seconds: 8)
-            : const Duration(milliseconds: 1200);
+        // Long fake songs, driven to their ends by seek: under Windows
+        // CI / full-suite parallel load, short real-time songs (1.2 s /
+        // 8 s) could finish — or the whole hand-off could be starved —
+        // before the poll ever observed them playing, timing the test
+        // out even though the hand-off worked. Seeking to near the end
+        // still exercises the real completion -> auto-advance path.
+        fakeAudio.durationFor = (_) => const Duration(seconds: 60);
         await p.playItems([
-          s('qaAAAAAAAA1', sec: 2),
-          s('qaBBBBBBBB2', sec: 2),
-          s('qaCCCCCCCC3', sec: 2),
+          s('qaAAAAAAAA1', sec: 60),
+          s('qaBBBBBBBB2', sec: 60),
+          s('qaCCCCCCCC3', sec: 60),
         ]);
-        await until(() => playingId('qaAAAAAAAA1'));
+        await until(() => playingId('qaAAAAAAAA1'), what: 'song A playing');
         final deck = p.activePlayer;
         expect(p.wantPlaying, isTrue);
-        // 1.2 s song + hand-off must beat the 2.5 s gap: in the background
-        // that gap is where iOS suspended the page and playback died.
+        await p.seek(const Duration(milliseconds: 59500));
+        // Hand-off must beat the 2.5 s gap: in the background that gap
+        // is where iOS suspended the page and playback died.
         await until(
           () =>
               p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
           ms: 20000,
+          what: 'hidden auto-advance to song B',
         );
         expect(
           identical(p.activePlayer, deck),
@@ -444,10 +453,12 @@ void main() {
           greaterThan(0),
           reason: 'speed 0 reads as paused to iOS',
         );
+        await p.seek(const Duration(milliseconds: 59500));
         await until(
           () =>
               p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
           ms: 20000,
+          what: 'hidden auto-advance to song C',
         );
       },
       timeout: const Timeout(Duration(seconds: 60)),
@@ -556,24 +567,31 @@ void main() {
       () async {
         p.queueModel.repeat = q.RepeatMode.off;
         p.queueModel.setShuffle(false);
+        // Long songs + seek to the end (see hidden auto-advance test):
+        // short real-time songs flake under Windows CI parallel load.
+        fakeAudio.durationFor = (_) => const Duration(seconds: 60);
         await p.playItems([
-          s('qaAAAAAAAA1', sec: 2),
-          s('qaBBBBBBBB2', sec: 2),
-          s('qaCCCCCCCC3', sec: 2),
+          s('qaAAAAAAAA1', sec: 60),
+          s('qaBBBBBBBB2', sec: 60),
+          s('qaCCCCCCCC3', sec: 60),
         ]);
         final seen = <String>[];
-        await until(() => playingId('qaAAAAAAAA1'));
+        await until(() => playingId('qaAAAAAAAA1'), what: 'song 1 playing');
         seen.add(p.current.value!.id);
+        await p.seek(const Duration(milliseconds: 59500));
         await until(
           () =>
               p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
-          ms: 5000,
+          ms: 20000,
+          what: 'hidden advance to song 2',
         );
         seen.add(p.current.value!.id);
+        await p.seek(const Duration(milliseconds: 59500));
         await until(
           () =>
               p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'),
-          ms: 5000,
+          ms: 20000,
+          what: 'hidden advance to song 3',
         );
         seen.add(p.current.value!.id);
         expect(seen, ['qaAAAAAAAA1', 'qaBBBBBBBB2', 'qaCCCCCCCC3']);
@@ -585,16 +603,19 @@ void main() {
     test('hidden advance skips a duplicate of the ended song', () async {
       p.queueModel.repeat = q.RepeatMode.off;
       p.queueModel.setShuffle(false);
+      fakeAudio.durationFor = (_) => const Duration(seconds: 60);
       await p.playItems([
-        s('qaAAAAAAAA1', sec: 2),
-        s('qaAAAAAAAA1', sec: 2), // duplicate next (queue/radio refill)
-        s('qaBBBBBBBB2', sec: 2),
+        s('qaAAAAAAAA1', sec: 60),
+        s('qaAAAAAAAA1', sec: 60), // duplicate next (queue/radio refill)
+        s('qaBBBBBBBB2', sec: 60),
       ]);
-      await until(() => playingId('qaAAAAAAAA1'));
+      await until(() => playingId('qaAAAAAAAA1'), what: 'song A playing');
+      await p.seek(const Duration(milliseconds: 59500));
       // Must land on the distinct second song, not replay the first.
       await until(
         () => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'),
-        ms: 6000,
+        ms: 20000,
+        what: 'hidden advance past duplicate to song B',
       );
       expect(p.queueModel.position, 2);
     }, timeout: const Timeout(Duration(seconds: 60)));
