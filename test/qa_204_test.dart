@@ -5,7 +5,9 @@ import 'dart:io';
 
 import 'package:byte/core/models.dart';
 import 'package:byte/data/downloads.dart';
+import 'package:audio_service/audio_service.dart';
 import 'package:byte/player/byte_handler.dart';
+import 'package:byte/player/queue.dart' as q;
 import 'package:byte/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -216,5 +218,58 @@ void main() {
     expect(p.clock.nowMs, lessThan(3000));
     expect(p.duration, const Duration(seconds: 180));
     expect(p.loading.value, isFalse);
+  });
+
+  // Apu: "ek gaana khatam hone ke baad chalna band ho jata hai" — one
+  // song after another must keep playing until paused, lock screen too.
+  group('autoplay-next on completion', () {
+    setUp(() {
+      p.autoAdvanceGap = Duration.zero;
+      fakeAudio.durationFor = (_) => const Duration(milliseconds: 1200);
+    });
+
+    test('queue continues by itself: song 1 ends, 2 and 3 play without a tap', () async {
+      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2), s('qaCCCCCCCC3', sec: 2)]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      await until(() => p.current.value?.id == 'qaBBBBBBBB2' && playingId('qaBBBBBBBB2'), ms: 15000);
+      // lock screen / media session follows the automatic advance
+      expect(p.mediaItem.value?.id, 'qaBBBBBBBB2');
+      expect(p.playbackState.value.playing, isTrue);
+      expect(p.playbackState.value.controls, contains(MediaControl.skipToNext));
+      expect(p.playbackState.value.controls, contains(MediaControl.pause));
+      await until(() => p.current.value?.id == 'qaCCCCCCCC3' && playingId('qaCCCCCCCC3'), ms: 15000);
+      expect(p.playing, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('repeat-all wraps to the first song and keeps playing', () async {
+      p.queueModel.repeat = q.RepeatMode.all;
+      addTearDown(() => p.queueModel.repeat = q.RepeatMode.off);
+      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2)], start: 1);
+      await until(() => playingId('qaBBBBBBBB2'));
+      await until(() => p.current.value?.id == 'qaAAAAAAAA1' && playingId('qaAAAAAAAA1'), ms: 15000);
+      expect(p.playing, isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('repeat-one replays the same song; pause then really stops it', () async {
+      p.queueModel.repeat = q.RepeatMode.one;
+      addTearDown(() => p.queueModel.repeat = q.RepeatMode.off);
+      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2)]);
+      await until(() => playingId('qaAAAAAAAA1'));
+      await Future<void>.delayed(const Duration(milliseconds: 2600)); // past one full play
+      expect(p.current.value?.id, 'qaAAAAAAAA1', reason: 'repeat-one stays');
+      expect(playingId('qaAAAAAAAA1'), isTrue, reason: 'and is sounding again');
+      await p.pause();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(p.playing, isFalse);
+      expect(playingId('qaAAAAAAAA1'), isFalse);
+    }, timeout: const Timeout(Duration(seconds: 60)));
+
+    test('shuffle queue still advances on completion', () async {
+      await p.playItems([s('qaAAAAAAAA1', sec: 2), s('qaBBBBBBBB2', sec: 2), s('qaCCCCCCCC3', sec: 2)], shuffle: true);
+      await until(() => p.playing);
+      final first = p.current.value!.id;
+      await until(() => p.current.value?.id != first && p.playing, ms: 15000);
+      expect(playingId(p.current.value!.id), isTrue);
+    }, timeout: const Timeout(Duration(seconds: 60)));
   });
 }

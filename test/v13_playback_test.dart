@@ -140,15 +140,19 @@ void main() {
   }, timeout: const Timeout(Duration(seconds: 60)));
 
   test('every retry failing: skips with a note saying so', () async {
+    // No backoff waits: on a slow Windows host the retry ladder plus the
+    // 1.8 s skip delay must not race the test's own clock.
+    p.retryBackoff = (_) => Duration.zero;
     fakeAudio.failLoad = (u) => u.contains('deadsong001');
     await p.playItems([s('deadsong001'), s('deadsong002')]);
-    await until(() => p.current.value?.id == 'deadsong002', what: 'skipped', ms: 12000);
+    await until(() => p.current.value?.id == 'deadsong002' && p.notice.value != null, what: 'skipped with note', ms: 60000);
     expect(p.notice.value, 'Couldn\'t play Song deadsong001, skipped');
-    // it really tried more than once, and other clients too
-    final tried = fakeAudio.players.values.expand((x) => x.loads).where((u) => u.contains('deadsong001')).toList();
+    // it really tried more than once, and other clients too (allPlayers:
+    // stopping a deck disposes its platform player, loads and all)
+    final tried = fakeAudio.allPlayers.expand((x) => x.loads).where((u) => u.contains('deadsong001')).toList();
     expect(tried.length, greaterThanOrEqualTo(3));
     expect(tried.any((u) => !u.contains('c=VISIONOS')), isTrue);
-  });
+  }, timeout: const Timeout(Duration(seconds: 90)));
 
   test('covers: one download for many askers, then straight from the phone; next two prefetched', () async {
     final dir = Directory.systemTemp.createTempSync('covers_');

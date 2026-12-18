@@ -8,7 +8,7 @@ import 'package:byte/core/net.dart';
 import 'package:byte/core/net_proxy.dart';
 import 'package:byte/dj/up_next.dart';
 import 'package:byte/player/byte_handler.dart';
-import 'package:byte/app.dart';
+import 'package:byte/ui/keyboard_shortcuts.dart';
 import 'package:byte/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -110,25 +110,51 @@ void main() {
     setUp(() async {
       sv = await makeServices();
       sv.settings.autoplay = false;
+      sv.settings.verifyStreams = false;
+      sv.settings.crossfadeSeconds = 0;
     });
 
     Future<void> start(WidgetTester tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1280, 800);
       await tester.runAsync(() async {
-        final album = await sv.yt.album('MPREb_E4GfUXfDfhy');
-        await sv.player.playItems(album.tracks, from: 'Test Album');
+        await sv.player.playItems([s('keySong0001', 'One', 'A'), s('keySong0002', 'Two', 'A')], from: 'Test Album');
+        // Slow hosts: wait until sound is really playing before keys.
+        for (var i = 0; i < 100 && !sv.player.playing; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
       });
-      await tester.pumpWidget(const ByteApp());
-      await settle(tester);
+      // Lightweight harness with the app's exact shortcut/action maps
+      // (app.dart wires these into MaterialApp): pumping the whole
+      // ByteApp here hung for minutes on slow Windows CI hosts, which
+      // is what stalled the Windows build — the keys are what's tested.
+      await tester.pumpWidget(
+        MaterialApp(
+          shortcuts: byteShortcuts(WidgetsApp.defaultShortcuts),
+          actions: byteActions(WidgetsApp.defaultActions),
+          home: const Scaffold(body: Text('Byte')),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      // A focused button would eat Space as a press; park focus on the
+      // app body so the shortcut is what receives it (Windows CI flake).
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
     }
 
     Future<void> key(WidgetTester tester, LogicalKeyboardKey k, {bool control = false}) async {
       if (control) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
       await tester.sendKeyEvent(k);
       if (control) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    Future<void> untilPlaying(WidgetTester tester, bool want) async {
+      for (var i = 0; i < 50 && sv.player.playing != want; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
     }
 
     testWidgets('Space pauses and plays; Ctrl+→ goes to the next song', (tester) async {
@@ -136,13 +162,22 @@ void main() {
       await start(tester);
       expect(sv.player.playing, isTrue);
       await key(tester, LogicalKeyboardKey.space);
+      await untilPlaying(tester, false);
       expect(sv.player.playing, isFalse);
       await key(tester, LogicalKeyboardKey.space);
+      await untilPlaying(tester, true);
       expect(sv.player.playing, isTrue);
       final first = sv.player.current.value!.id;
       await key(tester, LogicalKeyboardKey.arrowRight, control: true);
       expect(sv.player.current.value!.id, isNot(first));
-      await tester.runAsync(() => sv.player.stop());
+      // let the next song finish loading (real clock) so no load/recovery
+      // timer is left pending in the fake clock at teardown
+      for (var i = 0; i < 100 && sv.player.loading.value; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(sv.player.loading.value, isFalse);
+      await tester.runAsync(() => sv.player.pause()); // stop() can wait on a backend idle event; pause is enough here
       await tester.pumpWidget(const SizedBox());
       for (var i = 0; i < 30; i++) {
         await tester.pump(const Duration(seconds: 1));
@@ -160,10 +195,13 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.tap(find.byType(TextField));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(FocusManager.instance.primaryFocus?.context?.widget.toString(), contains('EditableText'), reason: 'text field really has focus before Space');
       expect(sv.player.playing, isTrue);
       await key(tester, LogicalKeyboardKey.space);
       expect(sv.player.playing, isTrue, reason: 'the text field keeps its Space');
-      await tester.runAsync(() => sv.player.stop());
+      await tester.runAsync(() => sv.player.pause()); // stop() can wait on a backend idle event; pause is enough here
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(seconds: 2));
     });

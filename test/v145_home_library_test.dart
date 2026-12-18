@@ -112,8 +112,9 @@ void main() {
   /// then lets Home rebuild.
   Future<T> act<T>(WidgetTester tester, Future<T> Function() f) async {
     final out = await tester.runAsync(f);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
     return out as T;
   }
 
@@ -121,6 +122,13 @@ void main() {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: full ? const HomeScreen() : const SingleChildScrollView(child: HomeLibraryRows()))));
+    // Slow hosts (Windows CI): Home's shelves fill from async storage, so
+    // pump until they appear instead of one fixed 300 ms guess.
+    for (var i = 0; i < 50; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      if (find.text('Your playlists').evaluate().isNotEmpty || find.byKey(const ValueKey('home-liked')).evaluate().isNotEmpty) break;
+    }
     await tester.pump(const Duration(milliseconds: 300));
   }
 
@@ -130,7 +138,7 @@ void main() {
   }
 
   Future<void> done(WidgetTester tester) async {
-    if (sv.player.current.value != null) await act(tester, () => sv.player.stop());
+    if (sv.player.current.value != null) await act(tester, () => sv.player.pause());
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 500));
   }

@@ -137,6 +137,11 @@ FutureOr<NetResponse?> catalogue(NetRequest r, String body) {
 // ── just_audio double: plays in (real) time, completes at the end ──────────
 class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   final Map<String, FakePlayerPlatform> players = {};
+
+  /// Every platform player ever created, including disposed ones: stopping
+  /// a deck disposes it, and tests counting load attempts (dead-song
+  /// retries) must still see the loads that happened before disposal.
+  final List<FakePlayerPlatform> allPlayers = [];
   Duration Function(String uri) durationFor = (_) => const Duration(seconds: 200);
 
   /// Loads of matching links fail (like a 403 from the server).
@@ -145,6 +150,7 @@ class FakeJustAudio extends JustAudioPlatform with MockPlatformInterfaceMixin {
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     final p = FakePlayerPlatform(request.id, this);
     players[request.id] = p;
+    allPlayers.add(p);
     return p;
   }
 
