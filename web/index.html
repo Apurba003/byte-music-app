@@ -189,6 +189,18 @@
           return out;
         },
         watch: watchElement,
+        // Real element truth for Dart's silent-deck watchdog:
+        // just_audio_web does NOT broadcast playback events on
+        // timeupdate (only progress/state changes), so Dart's raw
+        // event position looks frozen during healthy playback and
+        // the watchdog pause/play-nudged a sounding song every few
+        // seconds (Apu: music ruk ruk ke chal raha hai, 2.0.13+).
+        // currentTime/paused read straight off the element never lie.
+        audioState: function () {
+          var el = activeAudio();
+          if (!el) return null;
+          return [el.currentTime || 0, el.paused ? 1 : 0, el.readyState || 0];
+        },
         update: function (title, artist, album, artwork, playing, position, duration, rate) {
           if (!('mediaSession' in navigator)) return;
           // Re-register on every push: nothing else may own these.
