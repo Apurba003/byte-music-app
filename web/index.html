@@ -85,6 +85,7 @@
       var installed = false;
       var queue = []; // actions Dart has not consumed yet (drain())
       var lastMeta = null;
+      var expectedSrc = ''; // stream URL of the song Dart says is current
       function act(name, seek) {
         var entry = [name, seek == null ? null : seek];
         queue.push(entry);
@@ -104,6 +105,15 @@
       // else the one with a source and the furthest position.
       function activeAudio() {
         var els = document.querySelectorAll('audio');
+        // The element carrying the CURRENT song's stream wins, even if
+        // another element (previous song, prepared deck) is still
+        // sounding — reporting that one hid the old-song-still-playing
+        // bug from Dart's watchdog.
+        if (expectedSrc) {
+          for (var j = 0; j < els.length; j++) {
+            if (els[j].currentSrc === expectedSrc) return els[j];
+          }
+        }
         var best = null;
         for (var i = 0; i < els.length; i++) {
           var el = els[i];
@@ -111,6 +121,18 @@
           if (el.currentSrc && (!best || el.currentTime > best.currentTime)) best = el;
         }
         return best;
+      }
+      // Silence every element that is NOT the current song: after an
+      // auto-advance the previous song must never keep sounding under
+      // the new title (Apu 19:15 Binte Dil -> Samjhawan).
+      function pauseOthers() {
+        if (!expectedSrc) return;
+        var els = document.querySelectorAll('audio');
+        for (var i = 0; i < els.length; i++) {
+          if (els[i].currentSrc && els[i].currentSrc !== expectedSrc && !els[i].paused) {
+            try { els[i].pause(); } catch (e) {}
+          }
+        }
       }
       function handler(name) {
         return function (details) {
@@ -169,7 +191,10 @@
                   (!el.paused && !el.ended) ? 'playing' : 'paused';
               }
             } catch (e) {}
-            if (ev === 'ended') act('ended', null);
+            // Only the CURRENT song's element may advance the queue:
+            // an 'ended' from the prepared/idle/previous element used
+            // to switch the UI while the old song kept sounding.
+            if (ev === 'ended' && (!expectedSrc || el.currentSrc === expectedSrc)) act('ended', null);
           });
         });
       }
@@ -189,6 +214,7 @@
           return out;
         },
         watch: watchElement,
+        setExpectedSrc: function (url) { expectedSrc = url || ''; pauseOthers(); },
         // Real element truth for Dart's silent-deck watchdog:
         // just_audio_web does NOT broadcast playback events on
         // timeupdate (only progress/state changes), so Dart's raw
@@ -199,7 +225,7 @@
         audioState: function () {
           var el = activeAudio();
           if (!el) return null;
-          return [el.currentTime || 0, el.paused ? 1 : 0, el.readyState || 0];
+          return [el.currentTime || 0, el.paused ? 1 : 0, el.readyState || 0, el.currentSrc || ''];
         },
         update: function (title, artist, album, artwork, playing, position, duration, rate) {
           if (!('mediaSession' in navigator)) return;
