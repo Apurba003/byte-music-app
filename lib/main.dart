@@ -138,8 +138,17 @@ Future<void> main() async {
   final automix = AutomixService(resolver: resolver, library: library, settings: settings);
   await automix.open();
   ByteAudioHandler makeHandler() => ByteAudioHandler(resolver: resolver, yt: yt, library: library, settings: settings, equalizer: equalizer, automix: automix);
-  // Windows/Linux have no system media session for audio_service: the player runs on its own there.
-  final handler = desktopNoMediaSession ? makeHandler() : await AudioService.init(builder: makeHandler, config: byteAudioConfig);
+  // Single Media Session owner per platform. Web: Byte's own bridge
+  // (media_session_bridge) owns navigator.mediaSession — audio_service_web
+  // also wrote it on every broadcast (play XOR pause handler, its own
+  // metadata/position/playbackState), overwriting the bridge's handlers
+  // and state, so the iPhone lock screen showed the wrong play/pause and
+  // its buttons did nothing (Apu, 18 Dec, after 2.0.9). So on web — like
+  // Windows/Linux, which have no system session — the handler runs on its
+  // own; playbackState/mediaItem streams still drive the UI.
+  final handler = (kIsWeb || desktopNoMediaSession)
+      ? makeHandler()
+      : await AudioService.init(builder: makeHandler, config: byteAudioConfig);
   try {
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
