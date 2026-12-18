@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import '../brand.dart';
 import '../core/innertube.dart';
@@ -120,20 +123,54 @@ class LyricsService {
       if (l != null) return l;
     }
     // Ask every source at once, then pick timings made for THIS version.
+    // 2.0.7: never wait for the slowest source — a synced result timed
+    // for this version wins the moment it lands, and the whole lookup
+    // has a hard deadline (web providers that CORS/mixed-content block
+    // used to leave "Loading lyrics…" up for 25 s+; Apu's video).
     final ids = activeOrder;
     final target = durationSec != null && durationSec != song.durationSec ? Item.fromJson({...song.toJson(), 'd': durationSec}) : song;
-    final got = await Future.wait([
-      for (final id in ids) fromProvider(id, target).timeout(const Duration(seconds: 15), onTimeout: () => const Lyrics.none()).catchError((_) => const Lyrics.none()),
-    ]);
+    final got = await _raceProviders(ids, target, durationSec);
     var result = pickLyrics([for (var i = 0; i < ids.length; i++) (ids[i], got[i])], durationSec);
     if (result.kind == LyricsKind.synced && !song.isLocal && !_timedToThisUpload.contains(result.source)) {
-      result = await alignToUpload(song, result);
+      result = await alignToUpload(song, result).timeout(const Duration(milliseconds: 1200), onTimeout: () => result).catchError((_) => result);
     }
     if (result.kind != LyricsKind.none) cache.write(key, _encode(result));
     return result;
   }
 
   static const _timedToThisUpload = {'Song page', 'Video captions', 'Lyrics file'};
+
+  /// Hard deadline for one lyrics lookup (tests shorten it).
+  Duration lookupDeadline = kIsWeb ? const Duration(seconds: 8) : const Duration(seconds: 12);
+
+  /// All providers at once; returns early on a synced result timed for
+  /// this version (within 2 s), else whatever arrived by the deadline.
+  Future<List<Lyrics>> _raceProviders(List<String> ids, Item target, int? durationSec) async {
+    final got = List<Lyrics>.filled(ids.length, const Lyrics.none());
+    final done = Completer<void>();
+    var pending = ids.length;
+    bool good(Lyrics l) =>
+        l.kind == LyricsKind.synced && (durationSec == null || l.durationMs == null || (l.durationMs! / 1000 - durationSec).abs() <= 2);
+    for (var i = 0; i < ids.length; i++) {
+      final at = i;
+      fromProvider(ids[at], target)
+          .timeout(lookupDeadline, onTimeout: () => const Lyrics.none())
+          .catchError((_) => const Lyrics.none())
+          .then((l) {
+            got[at] = l;
+            pending--;
+            if ((good(l) || pending == 0) && !done.isCompleted) done.complete();
+          });
+    }
+    if (ids.isEmpty) return got;
+    await done.future.timeout(lookupDeadline, onTimeout: () {});
+    return got;
+  }
+
+  /// Warm the cache for the next song so its lyrics show instantly.
+  void prefetch(Item song) {
+    unawaited(forItem(song).then((_) {}, onError: (_) {}));
+  }
 
   /// Moves [l] to where the words really are in THIS upload, using the
   /// upload's own captions (see align.dart). Unchanged when there are no
@@ -309,8 +346,8 @@ class LyricsService {
     }
 
     final kw = '$title $artist'.trim();
-    await Future.wait([webSearch(kw), mobileSearch(kw)]);
-    if (pickBestKugou(hits, title, dur) == null && artist.isNotEmpty) await Future.wait([webSearch(title), mobileSearch(title)]);
+    await Future.wait([webSearch(kw), if (!kIsWeb) mobileSearch(kw)]); // http:// is mixed-content blocked on web
+    if (pickBestKugou(hits, title, dur) == null && artist.isNotEmpty) await Future.wait([webSearch(title), if (!kIsWeb) mobileSearch(title)]);
     final pick = pickBestKugou(hits, title, dur);
     final candidates = <Map>[];
     Future<void> search(Map<String, String> q) async {
