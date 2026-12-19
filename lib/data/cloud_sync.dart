@@ -229,7 +229,9 @@ class RemoteNow {
   final Duration position;
   final String deviceName;
   final DateTime at;
-  const RemoteNow(this.items, this.index, this.position, this.deviceName, this.at);
+  final bool playing;
+  final String deviceId;
+  const RemoteNow(this.items, this.index, this.position, this.deviceName, this.at, {this.playing = true, this.deviceId = ''});
   Item? get item => index >= 0 && index < items.length ? items[index] : null;
 }
 
@@ -299,6 +301,12 @@ class CloudSync extends ChangeNotifier {
   final String deviceId;
   final String Function() deviceName;
   final VoidCallback? onApplied;
+
+  /// Remote now-playing command: another device on this account changed
+  /// the song. Return true when handled here (a song was playing and has
+  /// been switched); false keeps the "continue here" offer instead.
+  /// Shared code: web, Android and Windows all wire this to the player.
+  bool Function(RemoteNow now)? onRemoteCommand;
   final Duration debounce;
   final Duration lazyEvery;
   final int Function() clock;
@@ -334,6 +342,14 @@ class CloudSync extends ChangeNotifier {
 
   /// Something playing on another device, newer than anything played here.
   final ValueNotifier<RemoteNow?> remoteNow = ValueNotifier(null);
+
+  // Loop guard for remote commands: the newest remote command applied
+  // here, and the song it switched us to. Applying it makes the player
+  // report "now playing" locally; that echo must not go back up as a
+  // fresh command or the two devices would bounce the song forever.
+  int _remoteAppliedAt = 0;
+  String? _remoteEchoItemId;
+  int _remoteEchoAt = 0;
 
   /// Songs downloaded on the person's other devices and not on this one.
   final Map<String, Item> otherDownloads = {};
@@ -483,9 +499,19 @@ class CloudSync extends ChangeNotifier {
     _timer = Timer(d, () => syncNow());
   }
 
-  /// What is playing here (sent with the lazy batch, or now when paused).
-  Future<void> notePlaying(List<Item> items, int index, Duration position, {required bool playing}) async {
-    if (items.isEmpty || index < 0) return;
+  /// What is playing here. A song change / play-pause is a remote
+  /// command for the person's other devices, so it goes up at once
+  /// ([immediate]); the periodic position refresh stays lazy.
+  Future<void> notePlaying(List<Item> items, int index, Duration position, {required bool playing, bool immediate = false}) async {
+    if (items.isEmpty || index < 0 || index >= items.length) return;
+    // Echo of a remote command we just applied: the other device
+    // already knows. Consume it once; a later real change (even to
+    // the same song again) still goes up.
+    if (_remoteEchoItemId == items[index].id && clock() - _remoteEchoAt < 15000) {
+      _remoteEchoItemId = null;
+      await _meta?.put('lastLocalPlay', _remoteAppliedAt);
+      return;
+    }
     final from = (index - 20).clamp(0, items.length);
     final list = items.sublist(from, (from + 100).clamp(0, items.length)).where((i) => !i.isLocal).toList();
     final cur = items[index];
@@ -504,7 +530,7 @@ class CloudSync extends ChangeNotifier {
     await _setTs('now', 'playing', now);
     final p = _pending..add('now|playing');
     await _setPending(p);
-    if (active) _schedule(playing ? lazyEvery : debounce);
+    if (active) _schedule(immediate ? const Duration(milliseconds: 300) : (playing ? lazyEvery : debounce));
   }
 
   /// Pull everything new, then send what changed here.
@@ -630,11 +656,35 @@ class CloudSync extends ChangeNotifier {
     final m = r.payload is Map ? (r.payload as Map)['v'] : null;
     if (m is! Map || r.deleted || m['device'] == deviceId) return false;
     final at = (m['at'] as num?)?.toInt() ?? r.updatedAt;
+    // Stale or already applied: never switch twice for one command,
+    // and a song chosen here after it wins over the remote one.
+    if (at <= _remoteAppliedAt) return false;
     final lastHere = (_meta?.get('lastLocalPlay') as int?) ?? 0;
     if (at <= lastHere) return false;
     try {
       final items = [for (final x in (m['items'] as List)) Item.fromJson(x as Map)];
-      remoteNow.value = RemoteNow(items, (m['index'] as num).toInt(), Duration(milliseconds: (m['pos'] as num).toInt()), '${m['name'] ?? 'another device'}', DateTime.fromMillisecondsSinceEpoch(at));
+      final now = RemoteNow(
+        items,
+        (m['index'] as num).toInt(),
+        Duration(milliseconds: (m['pos'] as num).toInt()),
+        '${m['name'] ?? 'another device'}',
+        DateTime.fromMillisecondsSinceEpoch(at),
+        playing: m['playing'] != false,
+        deviceId: '${m['device'] ?? ''}',
+      );
+      if (now.item == null) return false;
+      _remoteAppliedAt = at;
+      // A song is playing here: switch it to the remote song at once.
+      // Nothing playing: keep the "continue here" offer, no surprise
+      // autoplay on a device sitting idle.
+      if (onRemoteCommand?.call(now) ?? false) {
+        _remoteEchoItemId = now.item!.id;
+        _remoteEchoAt = clock();
+        await _meta?.put('lastLocalPlay', at);
+        remoteNow.value = null;
+        return true;
+      }
+      remoteNow.value = now;
     } catch (_) {}
     return false;
   }
