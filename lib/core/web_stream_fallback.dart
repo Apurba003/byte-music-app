@@ -33,6 +33,14 @@ class WebStreamFallback {
   /// id → quality name → link (one search fills every quality).
   final Map<String, Map<String, String>> _cache = {};
 
+  /// id → catalogue recording identity (matched entry name+artists+
+  /// duration). Same recording = several catalogue entries/files, so
+  /// the handler compares this, not just the file, before handing a
+  /// link to a different song (Apu repeat, 2.0.20).
+  final Map<String, String> _matchId = {};
+
+  String? matchIdFor(String id) => _matchId[id];
+
   /// One in-flight search per song, shared across qualities (2.0.4 QA:
   /// a prefetch at one quality and a tap at another used to race two
   /// whole search rounds for the same song).
@@ -89,6 +97,7 @@ class WebStreamFallback {
   /// link for 3 days (Apu 18 Dec: kuch song play hi nahi ho raha tha).
   Future<void> invalidate(String id) async {
     _cache.remove(id);
+    _matchId.remove(id);
     try {
       final box = await _openBox();
       await box?.delete(id);
@@ -123,6 +132,8 @@ class WebStreamFallback {
       if (ts is int && DateTime.now().millisecondsSinceEpoch - ts < _ttl.inMilliseconds) {
         final links = (saved['links'] as Map?)?.map((k, v) => MapEntry('$k', '$v')) ?? {};
         if (links.isNotEmpty) {
+          final m = saved['match'];
+          if (m is String && m.isNotEmpty) _matchId[it.id] = m;
           _remember(it.id, links);
           return links;
         }
@@ -157,19 +168,20 @@ class WebStreamFallback {
       if (round2.isNotEmpty) winner = await _race(it, round2);
     }
     if (winner == null) return null; // failures retry next time (2.0.1)
+    _matchId[it.id] = winner.matchId;
     _remember(it.id, winner.links);
-    unawaited(box?.put(it.id, {'ts': DateTime.now().millisecondsSinceEpoch, 'links': winner.links}) ?? Future.value());
+    unawaited(box?.put(it.id, {'ts': DateTime.now().millisecondsSinceEpoch, 'links': winner.links, 'match': winner.matchId}) ?? Future.value());
     return winner.links;
   }
 
   /// Races query variants in parallel. A strong match (score ≥ 80) wins
   /// the moment it lands; a weaker one waits a short grace period for a
   /// better answer so speed never picks the wrong version.
-  Future<({int score, Map<String, String> links})?> _race(Item it, List<String> queries) async {
+  Future<({int score, Map<String, String> links, String matchId})?> _race(Item it, List<String> queries) async {
     if (queries.isEmpty) return null;
-    final done = Completer<({int score, Map<String, String> links})?>();
+    final done = Completer<({int score, Map<String, String> links, String matchId})?>();
     var pending = queries.length;
-    ({int score, Map<String, String> links})? best;
+    ({int score, Map<String, String> links, String matchId})? best;
     Timer? grace;
     void finish() {
       grace?.cancel();
@@ -245,7 +257,7 @@ class WebStreamFallback {
     if (_cache.length > 300) _cache.remove(_cache.keys.first);
   }
 
-  Future<({int score, Map<String, String> links})?> _search(Item it, String query) async {
+  Future<({int score, Map<String, String> links, String matchId})?> _search(Item it, String query) async {
     try {
       final res = await _c
           // limit 20: the right version often sits below covers/remixes
@@ -263,7 +275,7 @@ class WebStreamFallback {
   }
 
   /// Best match with every quality link, or null below the confidence bar.
-  static ({int score, Map<String, String> links})? bestMatch(Item it, List<Map> results) {
+  static ({int score, Map<String, String> links, String matchId})? bestMatch(Item it, List<Map> results) {
     Map? best;
     var bestScore = 0;
     for (final r in results) {
@@ -286,7 +298,9 @@ class WebStreamFallback {
       if (quality != null && link != null) links[quality] = link;
     }
     if (links.isEmpty) return null;
-    return (score: bestScore, links: links);
+    final matchId =
+        '${_norm(cleanTitle('${best['name'] ?? ''}'))}|${_norm('${best['primaryArtists'] ?? ''}')}|${best['duration'] ?? ''}';
+    return (score: bestScore, links: links, matchId: matchId);
   }
 
   /// Best-matching result's audio link for [q]; null below confidence bar.
@@ -323,8 +337,13 @@ class WebStreamFallback {
     }
     final artists = _norm('${r['primaryArtists'] ?? ''}');
     final wantArtists = cleanArtists(it).map(_norm).where((a) => a.isNotEmpty).toList();
+    // Word-boundary artist match: substring matched "the" in "Other",
+    // "Ali" in "Alisha", any Singh for Arijit Singh.
+    final artistWords = artists.split(' ').toSet();
     final artistHit = wantArtists.any(
-      (a) => artists.contains(a) || a.split(' ').any((w) => w.length > 2 && artists.contains(w)),
+      (a) =>
+          artists.contains(a) ||
+          a.split(' ').any((w) => w.length > 2 && artistWords.contains(w)),
     );
     if (artistHit) score += 25;
     final albumName = r['album'] is Map ? '${(r['album'] as Map)['name'] ?? ''}' : '${r['album'] ?? ''}';
@@ -347,7 +366,7 @@ class WebStreamFallback {
     // Version penalty: a cover/karaoke/remix/live/lofi entry is not the
     // song unless the listener asked for that version by name.
     final versionWords = ['cover', 'karaoke', 'remix', 'reprise', 'unplugged', 'lofi', 'slowed', 'reverb', 'instrumental', 'originally performed', 'live'];
-    final candNorm = _norm(rawTitle);
+    final candNorm = _norm('$rawTitle $albumName'); // Live/Karaoke often only in album name
     final wantNorm = _norm(it.title);
     for (final v in versionWords) {
       if (candNorm.contains(v) && !wantNorm.contains(v)) {
@@ -361,7 +380,14 @@ class WebStreamFallback {
     // with the same name (Hindi Senorita vs Shawn Mendes, 38 s off —
     // that one also has the real entry in the same result list, which
     // outscores it, so the floor only ever wins when alone).
-    if (exactTitle && !artistHit && wantArtists.isNotEmpty && durDiff <= 60 && score < 60) {
+    final isKaraokeCover = candNorm.contains('karaoke') ||
+        candNorm.contains('originally performed');
+    if (exactTitle &&
+        !artistHit &&
+        !isKaraokeCover &&
+        wantArtists.isNotEmpty &&
+        durDiff <= 60 &&
+        score < 60) {
       score = 60;
     }
     return score;
