@@ -341,8 +341,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           return p;
         };
     _cur = make();
-    _idle = make();
-    for (final p in [_cur, _idle]) {
+    // 2.0.22 web: ONE player = ONE <audio> element. The second deck
+    // (prepared/crossfade) kept replaying the first song on iPhone
+    // despite every guard; web now has no second deck to swap to.
+    _idle = kIsWeb ? _cur : make();
+    for (final p in { _cur, _idle }) {
       _subs.add(
         p.playbackEventStream.listen((e) {
           // Raw platform position: just_audio's `position`/`playing`
@@ -373,7 +376,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   AudioPlayer get activePlayer => _cur;
 
   /// Both players (Audio Lab attaches its effects to each).
-  List<AudioPlayer> get decks => [_cur, _idle];
+  List<AudioPlayer> get decks => identical(_cur, _idle) ? [_cur] : [_cur, _idle];
 
   /// Audio Lab: fade length on pause / play / skip (0 = off).
   int Function() pauseFadeMs = () => 0;
@@ -385,7 +388,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   double _pitch = 1;
   Future<void> setPitch(double pitch) async {
     _pitch = pitch.clamp(0.25, 4.0);
-    for (final p in [_cur, _idle]) {
+    for (final p in decks) {
       try {
         await p.setPitch(_pitch);
       } catch (_) {}
@@ -476,6 +479,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// The silence to leave between [ended] and [next] when one ends on its own.
   Duration? _gapBetween(Item? ended, Item? next) {
+    if (webLockMode) return null; // single element: ended -> next, no gap state
     if (autoAdvanceGap <= Duration.zero || remote != null) return null;
     // Lock screen / background on web: no silence gap — once the audio
     // stops, iOS suspends timers and fetches and the next song never
@@ -719,15 +723,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         if (inGap && _wantPlaying) _gapElapsed();
         // Going to the lock screen: make sure the next song is already
         // resolved + buffering while the page is still awake.
-        _prefetchNextWeb();
-        final next = queueModel.nextItem;
-        if (webLockMode &&
-            _wantPlaying &&
-            next != null &&
-            _preparedOnIdle?.id != next.id &&
-            !_preparing) {
-          unawaited(_prepareNext(next));
-        }
+        _prefetchNextWeb(); // link only; no second deck on web (2.0.22)
         _pushMediaSession(force: true);
     }
   }
@@ -1261,7 +1257,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _cur.setVolume(v);
   }
 
-  bool get _automixOn => automix != null && settings.automix && !kIsWeb;
+  bool get _automixOn => automix != null && settings.automix && !kIsWeb && !webLockMode;
 
   /// Is a blend between two songs running right now?
   bool get inTransition => _fading;
@@ -1520,6 +1516,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// Moves on to the next song with a quick blend (instead of a hard cut).
   Future<void> blendToNext({int ms = 3000}) async {
+    if (webLockMode) return skipToNext(); // no blend deck on web
     final next = queueModel.nextItem;
     // A duplicate of the current song next in queue is not a blend
     // target: skipToNext steps past it to the distinct song.
@@ -1676,7 +1673,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // A backend that never reports idle (slow Windows mpv, web) must not
     // hang Stop — or the lock-screen controls — forever.
     await _deckCmd(_cur.stop());
-    await _deckCmd(_idle.stop());
+    if (!identical(_idle, _cur)) await _deckCmd(_idle.stop());
     _preparedOnIdle = null;
     await super.stop();
   }
@@ -1850,7 +1847,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     settings.speed = s;
     _ease = null;
     await _cur.setSpeed(s);
-    await _idle.setSpeed(s);
+    if (!identical(_idle, _cur)) await _idle.setSpeed(s);
     clock.set(position.inMilliseconds, speed: s, hard: true);
     // just_audio fires its playback event BEFORE updating speed, so a
     // broadcast from that event still carries the old speed; while paused
@@ -1884,7 +1881,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> pauseLocalForRemote() async {
     _cancelFade(finishIncoming: false);
     await _cur.pause();
-    await _idle.stop();
+    if (!identical(_idle, _cur)) await _idle.stop();
     _preparedOnIdle = null;
     _remoteTick?.cancel();
     _remoteTick = Timer.periodic(
@@ -1989,7 +1986,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // load onto the SAME deck/element that was just playing. Swapping to
     // the prepared idle deck means play() on an element iOS never unlocked,
     // which it refuses in the background — the song showed but never sounded.
-    final sameDeck = webLockMode && (autoAdvance || pageHidden());
+    final sameDeck = webLockMode; // 2.0.22: web always the one element
     final token = ++_loadToken;
     _prepTries = 0;
     _tailFor = null;
@@ -2020,7 +2017,6 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _setExpectedWebSrc(null);
     if (sameDeck) {
       unawaited(_cur.pause().then((_) {}, onError: (_) {}));
-      unawaited(_idle.pause().then((_) {}, onError: (_) {}));
     }
     current.value = it;
     sessionSeen.add(it.id);
@@ -2103,7 +2099,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       } else {
         unawaited(_cur.stop().then((_) {}, onError: (_) {}));
       }
-      unawaited(_idle.stop().then((_) {}, onError: (_) {}));
+      if (!identical(_idle, _cur))
+        unawaited(_idle.stop().then((_) {}, onError: (_) {}));
       _preparedOnIdle = null;
       final src = await _sourceFor(it);
       if (token != _loadToken) return; // user moved on meanwhile
@@ -2239,7 +2236,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
                 : (_attempts >= 2 ? AudioQuality.normal : null),
           );
           if (token != _loadToken) return;
-          await _idle.stop();
+          if (!identical(_idle, _cur)) await _idle.stop();
           if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
           await _cur.pause();
           await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
@@ -2805,7 +2802,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         upcoming != null &&
         current.value != null &&
         keepTogether(current.value!, upcoming);
-    final plan = CrossfadePlan(together ? 0 : settings.crossfadeSeconds);
+    final plan = CrossfadePlan(
+        (together || webLockMode) ? 0 : settings.crossfadeSeconds);
     final nextIdx = queueModel.peekNext();
     // Near the end of the queue with autoplay on: fetch more first.
     if (nextIdx == null &&
@@ -2824,7 +2822,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // timers/fetches are throttled, so the next link + audio must already be
     // resolved and buffering long before this song ends.
     final prepareAtMs = webLockMode ? 4000 : plan.prepareAt(ms);
-    if ((settings.preloadNext || plan.effectiveMs(ms) > 0) &&
+    if (!webLockMode &&
+        (settings.preloadNext || plan.effectiveMs(ms) > 0) &&
         pos >= prepareAtMs &&
         _preparedOnIdle?.id != next.id &&
         !_preparing) {
@@ -3044,6 +3043,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> _prepareNext(Item next, {int? from}) async {
+    if (webLockMode) return; // single element: nothing to prepare on
     _preparing = true;
     try {
       final src = await _sourceFor(next);
@@ -3083,6 +3083,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   Future<void> _startTransition(TransitionPlan? plan, int fadeMs) async {
+    if (webLockMode) return; // ended -> _onTrackEnded is the only advance
     final incoming = queueModel.nextItem;
     // The prepared deck holds [incoming]; if that is a duplicate of the
     // current song, transitioning would replay the first song. Leave
@@ -3473,6 +3474,6 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await s.cancel();
     }
     await _cur.dispose();
-    await _idle.dispose();
+    if (!identical(_idle, _cur)) await _idle.dispose();
   }
 }
