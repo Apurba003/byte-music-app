@@ -672,17 +672,21 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 60)));
 
     test(
-      'going hidden prepares the next song while the page is awake',
+      'going hidden prefetches link only, no second deck loaded (2.0.22)',
       () async {
         fakeAudio.durationFor = (_) => const Duration(seconds: 200);
         await p.playItems([s('qaAAAAAAAA1'), s('qaBBBBBBBB2')]);
         await until(() => playingId('qaAAAAAAAA1'));
         p.handleMediaAction('hidden');
-        await until(
-          () => fakeAudio.players.values.any(
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+        expect(
+          fakeAudio.players.values.any(
             (x) => x.uri?.contains('/qaBBBBBBBB2/') ?? false,
           ),
+          isFalse,
         );
+        expect(p.current.value?.id, 'qaAAAAAAAA1');
+        expect(playingId('qaAAAAAAAA1'), isTrue);
       },
       timeout: const Timeout(Duration(seconds: 60)),
     );
