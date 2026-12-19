@@ -265,6 +265,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   String? _expectedWebSrc;
   int _srcReloadToken = -1;
 
+  /// File key of the song sounding BEFORE this load. After loading
+  /// the next song, an element still on this key is the previous
+  /// song sounding under the new thumbnail/lyrics (Apu 2.0.23) —
+  /// proof, not a guess, whatever the redirect/owner maps say.
+  String? _prevWebSrcKey;
+
+  /// Test hook: synchronous JS silence of every element.
+  void Function() webSilenceAll = () => MediaSessionBridge.silenceAll();
+
   bool _srcMatches(String actual) {
     final want = _expectedWebSrc;
     if (want == null || want.isEmpty || actual.isEmpty) return true;
@@ -280,6 +289,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       // changes currentSrc beyond recognition. Only a src known to
       // belong to a DIFFERENT song proves the old song is sounding;
       // anything else must not restart the current song.
+      // Still on the PREVIOUS song's file = old song sounding.
+      if (_prevWebSrcKey != null &&
+          _webUrlKey(Uri.parse(actual)) == _prevWebSrcKey)
+        return false;
       final owner = _webUrlOwner[_webUrlKey(Uri.parse(actual))];
       return owner == null || owner == current.value?.id;
     } catch (_) {
@@ -290,6 +303,26 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   void _setExpectedWebSrc(String? url) {
     _expectedWebSrc = url;
     if (webLockMode) MediaSessionBridge.setExpectedSrc(url);
+  }
+
+  /// After a web load, prove the element switched: wait briefly for
+  /// currentSrc to leave the previous song's file / reach the new
+  /// one. Still on the old file after the wait = throw, so the
+  /// fresh-link retry runs with the old song silent — never play
+  /// the previous song under the next title (Apu 2.0.23).
+  Future<void> _verifyWebSrcSwitched() async {
+    if (!webLockMode || _expectedWebSrc == null) return;
+    for (var i = 0; i < 4; i++) {
+      final st = webAudioState();
+      if (st == null || st.src.isEmpty) return; // no truth signal
+      if (_srcMatches(st.src)) return;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    final st = webAudioState();
+    if (st != null && st.src.isNotEmpty && !_srcMatches(st.src)) {
+      webSilenceAll();
+      throw StateError('audio element still on previous song');
+    }
   }
 
   final ByteEqualizer? equalizer;
@@ -635,6 +668,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             // song = previous song still playing under the new title.
             // Pause it and reload the current song fresh, once.
             if (st.src.isNotEmpty && !_srcMatches(st.src)) {
+              webSilenceAll();
               unawaited(_cur.pause().then((_) {}, onError: (_) {}));
               if (_srcReloadToken != token && current.value != null) {
                 _srcReloadToken = token;
@@ -2014,9 +2048,23 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // That window was Apu's 19:15 bug: Samjhawan title+lyrics, Binte
     // Dil still sounding. Pause (not stop) keeps the iOS-unlocked
     // element for the same-deck load that follows.
+    // Remember the file sounding now, then silence it SYNCHRONOUSLY
+    // (JS el.pause()) and await Dart pause BEFORE the UI/lyrics
+    // switch: async pause alone landed after the switch on iPhone
+    // and the old song kept sounding (Apu 2.0.23).
+    final prevSt = webLockMode ? webAudioState() : null;
+    _prevWebSrcKey = (prevSt != null && prevSt.src.isNotEmpty)
+        ? _webUrlKey(Uri.parse(prevSt.src))
+        : (_expectedWebSrc != null
+            ? _webUrlKey(Uri.parse(_expectedWebSrc!))
+            : null);
     _setExpectedWebSrc(null);
+    if (webLockMode) webSilenceAll();
     if (sameDeck) {
-      unawaited(_cur.pause().then((_) {}, onError: (_) {}));
+      try {
+        await _cur.pause().timeout(const Duration(milliseconds: 800));
+      } catch (_) {}
+      if (token != _loadToken) return;
     }
     current.value = it;
     sessionSeen.add(it.id);
@@ -2110,18 +2158,17 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       // Verify the element really switched streams. If currentSrc is
       // still the previous song, reload once; still wrong = load error
       // (fresh-link retry), never play the old song under the new title.
-      if (webLockMode && _expectedWebSrc != null) {
-        var st = webAudioState();
-        if (st != null && st.src.isNotEmpty && !_srcMatches(st.src)) {
-          await _cur.pause();
-          await _load(_cur, src, initialPosition: startAt)
-              .timeout(loadTimeout);
-          if (token != _loadToken) return;
-          st = webAudioState();
-          if (st != null && st.src.isNotEmpty && !_srcMatches(st.src)) {
-            throw StateError('audio element did not switch to new song');
-          }
-        }
+      try {
+        await _verifyWebSrcSwitched();
+      } catch (_) {
+        // Reload once on the silenced element, verify again; still
+        // wrong = load error (fresh-link retry), old song silent.
+        if (webLockMode) webSilenceAll();
+        await _cur.pause();
+        await _load(_cur, src, initialPosition: startAt)
+            .timeout(loadTimeout);
+        if (token != _loadToken) return;
+        await _verifyWebSrcSwitched();
       }
       _deckToken = token;
       _deckReady = _cur.processingState == ProcessingState.ready;
@@ -2238,8 +2285,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           if (token != _loadToken) return;
           if (!identical(_idle, _cur)) await _idle.stop();
           if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
+          if (webLockMode) webSilenceAll();
           await _cur.pause();
           await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
+          await _verifyWebSrcSwitched();
           if (token != _loadToken) return;
           _deckToken = token;
           _deckReady = _cur.processingState == ProcessingState.ready;
@@ -2956,14 +3005,17 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     if (sleep.value.$1 == SleepMode.endOfTrack && endAt >= ms - 300) return;
     // Dead air at the end (more than a second): fade out and end there.
-    // The tick runs every 250 ms, so start half a tick early: the fade
-    // then ends at the music's end instead of up to 250 ms into the
-    // silence (2.0.4 QA flake: cut landed at 20.19 s for a 20 s ending).
+    // The tick runs every 250 ms, so arm the fade a full tick early and
+    // let it follow the deck's position (see _fadeOutAndEnd): the cut
+    // then lands on the music's end whatever phase the tick was in.
+    // Arming half a tick early and timing the fade by the wall clock
+    // still overshot by up to a half tick plus a fade step (cut at
+    // 20.12-20.19 s for a 20 s ending: 2.0.4 QA, 2.0.23 CI).
     if (endAt < ms - 1000 &&
-        pos >= endAt - tailFadeMs - 125 &&
+        pos >= endAt - tailFadeMs - 250 &&
         _tailFor != cur.id) {
       _tailFor = cur.id;
-      _fadeOutAndEnd(cur.id);
+      _fadeOutAndEnd(cur.id, endAt);
     }
   }
 
@@ -2973,35 +3025,56 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   int _prepTries = 0;
   Timer? _tailTimer;
 
-  void _fadeOutAndEnd(String id) {
+  /// Fades the deck out over the last [tailFadeMs] before [endAtMs]
+  /// (where the music ends and the dead air begins), then ends the
+  /// track there. The fade follows the deck's position, not the wall
+  /// clock, so when it was armed (up to a 250 ms tick early, or late
+  /// after a seek into the silence) cannot move the cut: volume reaches
+  /// zero and the deck pauses as the position reaches [endAtMs]. The
+  /// wall-clock cap only fires if the position stalls (buffering), so a
+  /// hung deck still moves on instead of sitting in the silence.
+  void _fadeOutAndEnd(String id, int endAtMs) {
     final token = _loadToken;
     final deck = _cur;
     final from = deck.volume;
     final started = DateTime.now().millisecondsSinceEpoch;
+    var done = false;
     _tailTimer?.cancel();
-    _tailTimer = Timer.periodic(const Duration(milliseconds: 40), (t) async {
+    Future<void> step(Timer t) async {
+      if (done) return;
       if (token != _loadToken ||
           current.value?.id != id ||
           deck != _cur ||
           !deck.playing) {
+        done = true;
         t.cancel();
-        if (deck.volume < from)
+        if (deck.volume < from) {
           unawaited(deck.setVolume(_gainFor(current.value)));
+        }
         return;
       }
-      final k =
-          ((DateTime.now().millisecondsSinceEpoch - started) /
-                  max(1, tailFadeMs))
-              .clamp(0.0, 1.0);
+      final posMs = deck.position.inMilliseconds;
+      final elapsed = DateTime.now().millisecondsSinceEpoch - started;
+      final k = ((posMs - (endAtMs - tailFadeMs)) / max(1, tailFadeMs))
+          .clamp(0.0, 1.0);
       unawaited(deck.setVolume(from * (1 - k)));
-      if (k < 1) return;
+      if (posMs < endAtMs && elapsed < tailFadeMs + 750) return;
+      done = true;
       t.cancel();
       _tailTimer = null;
       await deck.pause();
       await deck.setVolume(_gainFor(current.value));
       if (token != _loadToken) return;
       await _onTrackEnded();
-    });
+    }
+
+    _tailTimer = Timer.periodic(const Duration(milliseconds: 20), step);
+    // Already into the silence (a seek landed there): end now, not a
+    // fade-step later.
+    if (deck.position.inMilliseconds >= endAtMs) {
+      final t = _tailTimer!;
+      Timer(Duration.zero, () => unawaited(step(t)));
+    }
   }
 
   void _smartOrder(Item cur) {

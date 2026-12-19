@@ -138,6 +138,16 @@ class MediaSessionBridge {
     } catch (_) {}
   }
 
+  /// Synchronously pause EVERY audio element (JS el.pause()).
+  /// Dart-side just_audio pause() is async and on iOS could land
+  /// after the UI already switched — old song sounding under the
+  /// new thumbnail/lyrics (Apu 2.0.23). This lands now.
+  static void silenceAll() {
+    try {
+      _js?.callMethod<JSAny?>('silenceAll'.toJS);
+    } catch (_) {}
+  }
+
   static void update({
     required String title,
     required String artist,
