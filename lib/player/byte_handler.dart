@@ -867,13 +867,19 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// first song played again under the second song's title (2.0.18).
   final Map<String, String> _webUrlOwner = {};
 
+  /// Same audio file, different signed query = same song. CDN links are
+  /// re-signed on every catalogue search, so exact-string ownership
+  /// missed the collision and the first song replayed under the second
+  /// title (Apu, 19 Dec: repeat still happening). Host+path is the file.
+  static String _webUrlKey(Uri url) => '${url.host}${url.path}';
+
   bool _webUrlBelongsToOther(Uri url, String id) {
-    final owner = _webUrlOwner[url.toString()];
+    final owner = _webUrlOwner[_webUrlKey(url)];
     return owner != null && owner != id;
   }
 
   void _noteWebUrl(Uri url, String id) {
-    _webUrlOwner[url.toString()] = id;
+    _webUrlOwner[_webUrlKey(url)] = id;
     if (_webUrlOwner.length > 300)
       _webUrlOwner.remove(_webUrlOwner.keys.first);
   }
