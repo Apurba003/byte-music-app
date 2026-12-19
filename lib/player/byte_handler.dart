@@ -270,9 +270,20 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (want == null || want.isEmpty || actual.isEmpty) return true;
     if (actual == want) return true;
     try {
-      return Uri.decodeFull(actual) == Uri.decodeFull(want);
+      if (Uri.decodeFull(actual) == Uri.decodeFull(want)) return true;
+      // Same file, re-signed query / other CDN host / other quality:
+      // the element IS on the current song. Treating it as a mismatch
+      // paused + reloaded the song from zero — a repeat of its own.
+      if (_webUrlKey(Uri.parse(actual)) == _webUrlKey(Uri.parse(want)))
+        return true;
+      // A redirect (proxy -> googlevideo, CDN edge) legitimately
+      // changes currentSrc beyond recognition. Only a src known to
+      // belong to a DIFFERENT song proves the old song is sounding;
+      // anything else must not restart the current song.
+      final owner = _webUrlOwner[_webUrlKey(Uri.parse(actual))];
+      return owner == null || owner == current.value?.id;
     } catch (_) {
-      return false;
+      return true; // unparseable: never guess-restart a sounding song
     }
   }
 
@@ -857,6 +868,18 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// retry searches fresh instead of replaying the same dead link.
   static Future<void> Function(String id)? webInvalidate;
 
+  /// Web build: catalogue recording identity a song resolved to
+  /// (name+artists+duration of the matched catalogue entry). The same
+  /// recording exists as several catalogue entries with different
+  /// files (live check 19 Dec: Kesariya twice, different hashes), so
+  /// file ownership alone cannot catch a later, different song being
+  /// matched to the first song's recording — the first song replayed
+  /// under the second title on Apu's iPhone in 2.0.20.
+  static String? Function(String id)? webMatchId;
+
+  /// Catalogue recording identity -> song id that owns it this session.
+  final Map<String, String> _webMatchOwner = {};
+
   /// Every direct web link handed out this session, link -> song id.
   /// If a different song resolves to a link already known to belong to
   /// another song, the catalogue matched the wrong song — that sounded
@@ -870,8 +893,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Same audio file, different signed query = same song. CDN links are
   /// re-signed on every catalogue search, so exact-string ownership
   /// missed the collision and the first song replayed under the second
-  /// title (Apu, 19 Dec: repeat still happening). Host+path is the file.
-  static String _webUrlKey(Uri url) => '${url.host}${url.path}';
+  /// title (Apu, 19 Dec: repeat still happening). The file hash in the
+  /// path is the identity: host varies between CDN edges and the
+  /// _96/_160/_320 suffix is only the quality of the same recording,
+  /// so both are stripped (2.0.21 — host+quality in the key let the
+  /// same file through at another quality/host).
+  static String _webUrlKey(Uri url) => url.path.replaceAll(
+    RegExp(r'_(12|48|96|160|320)(\.[a-z0-9]+)$', caseSensitive: false),
+    r'$2',
+  );
 
   bool _webUrlBelongsToOther(Uri url, String id) {
     final owner = _webUrlOwner[_webUrlKey(url)];
@@ -882,6 +912,22 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _webUrlOwner[_webUrlKey(url)] = id;
     if (_webUrlOwner.length > 300)
       _webUrlOwner.remove(_webUrlOwner.keys.first);
+    final match = webMatchId?.call(id);
+    if (match != null && match.isNotEmpty) {
+      _webMatchOwner[match] = id;
+      if (_webMatchOwner.length > 300)
+        _webMatchOwner.remove(_webMatchOwner.keys.first);
+    }
+  }
+
+  /// A direct link is the wrong song when its file OR its catalogue
+  /// recording already belongs to a different song this session.
+  bool _webDirectIsWrong(Uri url, String id) {
+    if (_webUrlBelongsToOther(url, id)) return true;
+    final match = webMatchId?.call(id);
+    if (match == null || match.isEmpty) return false;
+    final owner = _webMatchOwner[match];
+    return owner != null && owner != id;
   }
 
   /// Addon and SMB songs: the app wires these up (see services.dart).
@@ -962,12 +1008,12 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // fresh search still lands on another song's link, fall through
         // to the server address rather than replaying the wrong song
         // under this title.
-        if (direct != null && _webUrlBelongsToOther(direct, it.id)) {
+        if (direct != null && _webDirectIsWrong(direct, it.id)) {
           await webInvalidate?.call(it.id);
           direct = await webFallbackUrl
               ?.call(it, q)
               .timeout(const Duration(seconds: 8));
-          if (direct != null && _webUrlBelongsToOther(direct, it.id)) {
+          if (direct != null && _webDirectIsWrong(direct, it.id)) {
             await webInvalidate?.call(it.id);
             direct = null;
           }
@@ -1403,6 +1449,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       final add = <Item>[];
       for (final i in got) {
         if (i.id == seed.id ||
+            sameRecording(i, seed) ||
+            queueModel.playOrder.any((x) => sameRecording(x, i)) ||
             !i.isPlayable ||
             queueModel.contains(i.id) ||
             (noRepeat && sessionSeen.contains(i.id)) ||
@@ -1476,7 +1524,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // A duplicate of the current song next in queue is not a blend
     // target: skipToNext steps past it to the distinct song.
     if (next == null ||
-        next.id == current.value?.id ||
+        (current.value != null && sameRecording(next, current.value!)) ||
         !_cur.playing ||
         _fading) {
       await skipToNext();
@@ -1663,6 +1711,51 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     seeks.value++; // party sync: a real seek (not a position glitch)
   }
 
+  /// Same recording under another id/title variant? Radio and search
+  /// queues routinely carry the song just heard again as the official
+  /// audio, the video, or a "(From Movie)" entry — different id, same
+  /// clean title + artist, near-identical duration. Id-dedupe passed
+  /// it and the first song replayed as the "second" (Apu iPhone,
+  /// 2.0.20). A version word on only one side (live/remix/lofi/cover)
+  /// means a genuinely different take: not the same recording.
+  static bool sameRecording(Item a, Item b) {
+    if (a.id == b.id) return true;
+    String norm(String t) => t
+        .toLowerCase()
+        .replaceAll('&quot;', '"')
+        .replaceAll('&amp;', '&')
+        .replaceAll(RegExp(r'\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'\([^)]*\)'), ' ')
+        .split('|')
+        .first
+        .replaceAll(RegExp(r'\b(feat|ft)\.?\b.*'), '')
+        .replaceAll(
+          RegExp(
+            r'\b(official|full song|full video|music video|video song|lyrical|lyrics|audio song|visualizer|hd|4k|8k|with lyrics|from)\b',
+          ),
+          ' ',
+        )
+        .replaceAll(RegExp(r'[^a-z0-9 ]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final ta = norm(a.title), tb = norm(b.title);
+    if (ta.isEmpty || ta != tb) return false;
+    const versions = ['live', 'remix', 'lofi', 'cover', 'unplugged', 'karaoke', 'reprise', 'slowed', 'instrumental'];
+    final ra = a.title.toLowerCase(), rb = b.title.toLowerCase();
+    for (final v in versions) {
+      if (ra.contains(v) != rb.contains(v)) return false;
+    }
+    String artist(Item i) =>
+        i.artists.isEmpty ? '' : norm(i.artists.first.name.replaceAll(RegExp(r'\s*-\s*topic$'), ''));
+    final aa = artist(a), ab = artist(b);
+    final artistSame =
+        aa.isEmpty || ab.isEmpty || aa == ab || aa.contains(ab) || ab.contains(aa);
+    if (!artistSame) return false;
+    final da = a.durationSec, db = b.durationSec;
+    if (da != null && db != null && (da - db).abs() > 12) return false;
+    return true;
+  }
+
   /// Moves the queue to the next DISTINCT song. A duplicate of the song
   /// just heard sitting next in the queue (playlist with the song twice,
   /// radio refill, play-next of the same song) must not restart it:
@@ -1676,10 +1769,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (from == null) return true;
     if (!userInitiated && queueModel.repeat == q.RepeatMode.one)
       return true; // repeat-one: same song again, on purpose
-    if (!queueModel.playOrder.any((i) => i.id != from.id))
+    if (!queueModel.playOrder.any((i) => !sameRecording(i, from)))
       return true; // queue is only this song: nothing distinct to land on
     var guard = 0;
-    while (queueModel.current?.id == from.id &&
+    while (queueModel.current != null &&
+        sameRecording(queueModel.current!, from) &&
         guard++ < queueModel.length) {
       if (!queueModel.next(userInitiated: true)) break;
     }
@@ -2740,7 +2834,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         pos >= plan.startNextAt(ms) &&
         // Never crossfade into a duplicate of the current song: the
         // song-end advance steps past it to the distinct next song.
-        next.id != current.value?.id &&
+        (current.value == null || !sameRecording(next, current.value!)) &&
         _preparedOnIdle?.id == next.id &&
         // Web background: no deck-swap transition (iOS refuses play on
         // the never-unlocked element); same-deck advance at song end.
@@ -2995,7 +3089,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // the queue alone — song-end advance steps past the duplicate.
     if (_fading ||
         incoming == null ||
-        incoming.id == current.value?.id ||
+        (current.value != null && sameRecording(incoming, current.value!)) ||
         _preparedOnIdle?.id != incoming.id ||
         !_advanceQueue())
       return;
