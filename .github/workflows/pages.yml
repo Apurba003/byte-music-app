@@ -34,7 +34,11 @@ jobs:
         run: flutter pub get
 
       - name: Build web app
-        run: flutter build web --release --base-href /byte-music-app/
+        run: |
+          flutter build web --release -O4 --base-href /byte-music-app/
+          # Lite: CanvasKit loads from Google's CDN (cached across sites),
+          # so the 37 MB local copy + symbol maps never ship to phones.
+          rm -rf build/web/canvaskit build/web/flutter.js.map
 
       - name: Set up Pages
         uses: actions/configure-pages@v5
