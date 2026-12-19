@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
@@ -53,11 +54,14 @@ class Artwork extends StatelessWidget {
       ),
       child: Icon(icon, size: size * 0.42, color: cs.onPrimaryContainer.withValues(alpha: 0.7)),
     );
-    final provider = imageProviderFor(resolved);
+    final rawProvider = imageProviderFor(resolved);
+    // Lite web: decode covers at display size, not full 1080px.
+    final provider = rawProvider == null || hd || !kIsWeb ? rawProvider : ResizeImage(rawProvider, width: px);
     // While the big picture loads, show the small one the lists and the mini
     // player already loaded (no music-note flash when the player opens).
     final small = resizeThumb(url, 226);
-    final smallProvider = small != null && small != resolved ? imageProviderFor(small) : null;
+    final rawSmall = small != null && small != resolved ? imageProviderFor(small) : null;
+    final smallProvider = rawSmall == null || !kIsWeb ? rawSmall : ResizeImage(rawSmall, width: 226);
     final Widget waiting = smallProvider == null
         ? placeholder
         : Image(
@@ -101,7 +105,7 @@ class Artwork extends StatelessWidget {
                 fit: StackFit.passthrough,
                 children: [
                   waiting,
-                  AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: const Duration(milliseconds: 280), curve: Curves.easeOut, child: child),
+                  AnimatedOpacity(opacity: frame == null ? 0 : 1, duration: Duration(milliseconds: kIsWeb ? 0 : 280), curve: Curves.easeOut, child: child),
                 ],
               );
             },

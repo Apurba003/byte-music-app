@@ -859,13 +859,13 @@ class _CoverDriftState extends State<CoverDrift> with SingleTickerProviderStateM
   @override
   void initState() {
     super.initState();
-    if (widget.on) c.repeat(reverse: true);
+    if (widget.on && !kIsWeb) c.repeat(reverse: true); // lite web: no endless drift
   }
 
   @override
   void didUpdateWidget(CoverDrift old) {
     super.didUpdateWidget(old);
-    if (widget.on && !c.isAnimating) c.repeat(reverse: true);
+    if (widget.on && !kIsWeb && !c.isAnimating) c.repeat(reverse: true);
     if (!widget.on && c.isAnimating) c.animateTo(0, duration: const Duration(milliseconds: 600), curve: Curves.easeOut);
   }
 
