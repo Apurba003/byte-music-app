@@ -139,13 +139,15 @@ void main() {
       expect(m?.links['high'], 'https://x/real.mp4');
     });
 
-    test('Pasoori cover-only catalogue still plays instead of silence', () {
+    test('Pasoori karaoke-only catalogue does not play karaoke under the real title', () {
       final it = song('Pasoori', 'Ali Sethi', 264);
       final m = WebStreamFallback.bestMatch(it, [
         cand('Pasoori (Originally Performed by Shae Gill & Ali Sethi)', 'Backing Business', 218, 'https://x/cover.mp4'),
         cand('Pasoori', 'Zed70', 153, 'https://x/zed.mp4'),
       ]);
-      expect(m, isNotNull);
+      // Karaoke backing track is not the song: no match, caller falls
+      // through to the server address instead of wrong audio + lyrics.
+      expect(m, isNull);
     });
 
     test('remix/cover penalised when the original is present', () {
