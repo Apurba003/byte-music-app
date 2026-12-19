@@ -120,6 +120,11 @@
       }
       // The audio element iOS is actually playing: the one not paused,
       // else the one with a source and the furthest position.
+      function srcKey(u) {
+        try { return new URL(u, location.href).pathname.replace(/_(12|48|96|160|320)(\.[a-z0-9]+)$/i, '$2'); }
+        catch (e) { return u || ''; }
+      }
+      function sameSrc(a, b) { return !!a && !!b && srcKey(a) === srcKey(b); }
       function activeAudio() {
         var els = document.querySelectorAll('audio');
         // The element carrying the CURRENT song's stream wins, even if
@@ -128,7 +133,7 @@
         // bug from Dart's watchdog.
         if (expectedSrc) {
           for (var j = 0; j < els.length; j++) {
-            if (els[j].currentSrc === expectedSrc) return els[j];
+            if (sameSrc(els[j].currentSrc, expectedSrc)) return els[j];
           }
         }
         var best = null;
@@ -146,7 +151,7 @@
         if (!expectedSrc) return;
         var els = document.querySelectorAll('audio');
         for (var i = 0; i < els.length; i++) {
-          if (els[i].currentSrc && els[i].currentSrc !== expectedSrc && !els[i].paused) {
+          if (els[i].currentSrc && !sameSrc(els[i].currentSrc, expectedSrc) && !els[i].paused) {
             try { els[i].pause(); } catch (e) {}
           }
         }
@@ -211,7 +216,7 @@
             // Only the CURRENT song's element may advance the queue:
             // an 'ended' from the prepared/idle/previous element used
             // to switch the UI while the old song kept sounding.
-            if (ev === 'ended' && (!expectedSrc || el.currentSrc === expectedSrc)) act('ended', null);
+            if (ev === 'ended' && (!expectedSrc || sameSrc(el.currentSrc, expectedSrc))) act('ended', null);
           });
         });
       }
@@ -232,6 +237,15 @@
         },
         watch: watchElement,
         setExpectedSrc: function (url) { expectedSrc = url || ''; pauseOthers(); },
+        // Pause EVERY element right now, synchronously. Dart's async
+        // pause landed after the UI switch on iPhone, so the previous
+        // song kept sounding under the next thumbnail/lyrics (2.0.23).
+        silenceAll: function () {
+          var els = document.querySelectorAll('audio');
+          for (var i = 0; i < els.length; i++) {
+            try { els[i].pause(); } catch (e) {}
+          }
+        },
         // Real element truth for Dart's silent-deck watchdog:
         // just_audio_web does NOT broadcast playback events on
         // timeupdate (only progress/state changes), so Dart's raw
