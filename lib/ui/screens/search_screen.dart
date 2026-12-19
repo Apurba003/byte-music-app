@@ -79,9 +79,19 @@ class SearchScreenState extends State<SearchScreen> with AutomaticKeepAliveClien
     });
   }
 
+  /// Fill the search bar with [s], cursor at the end. Done on pointer
+  /// down (see _suggestions): on web/iOS the tap first unfocuses the
+  /// TextField, `typing` flips false and the suggestion list is removed
+  /// before ListTile.onTap ever fires, so the tap was lost entirely.
+  void _fill(String s) {
+    _debounce?.cancel();
+    ctrl.value = TextEditingValue(text: s, selection: TextSelection.collapsed(offset: s.length));
+  }
+
   Future<void> _submit(String q) async {
     q = q.trim();
     if (q.isEmpty) return;
+    _fill(q);
     focus.unfocus();
     final link = parseLink(q);
     final svc = detectService(firstLink(q) ?? q);
@@ -89,7 +99,6 @@ class SearchScreenState extends State<SearchScreen> with AutomaticKeepAliveClien
       showImportSheet(context, initial: q);
       return;
     }
-    ctrl.text = q;
     if (scope != 1) Services.i.library.addSearch(q);
     setState(() {
       submitted = q;
@@ -246,19 +255,37 @@ class SearchScreenState extends State<SearchScreen> with AutomaticKeepAliveClien
     keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
     children: [
       for (final s in suggestions)
-        ListTile(
-          leading: Icon(Icons.search_rounded, color: p.secondary),
-          title: Text(s, style: BT.body.copyWith(color: p.label)),
-          trailing: IconButton(
-            tooltip: 'Use',
-            icon: Icon(Icons.north_west_rounded, color: p.tertiary),
-            onPressed: () {
-              ctrl.text = s;
-              ctrl.selection = TextSelection.collapsed(offset: s.length);
-              _onChanged(s);
-            },
-          ),
-          onTap: () => _submit(s),
+        // Listener on pointer down, not ListTile.onTap: tapping a row
+        // unfocuses the search field first, which removes this list
+        // (typing == false) before onTap can fire on web/iOS.
+        Row(
+          children: [
+            Expanded(
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (_) => _submit(s),
+                child: ListTile(
+                  leading: Icon(Icons.search_rounded, color: p.secondary),
+                  title: Text(s, style: BT.body.copyWith(color: p.label)),
+                  onTap: () => _submit(s),
+                ),
+              ),
+            ),
+            // "Use" arrow: fill only, keep editing. Sibling of the row
+            // Listener so its tap cannot also submit.
+            Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (_) {
+                _fill(s);
+                focus.requestFocus();
+                _onChanged(s);
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(8, 12, 16, 12),
+                child: Icon(Icons.north_west_rounded, color: p.tertiary),
+              ),
+            ),
+          ],
         ),
     ],
   );
