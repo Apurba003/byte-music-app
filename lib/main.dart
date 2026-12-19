@@ -82,6 +82,11 @@ Future<void> main() async {
   // 1.4.5: and the Audio Lab through the computer player's filters.
   DesktopSoundBackend.register();
   if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
+  // Lite web: cap decoded cover art so a phone tab stays light.
+  if (kIsWeb) {
+    PaintingBinding.instance.imageCache.maximumSize = 120;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 32 << 20;
+  }
   // 1.4.5.1: BYTE_FRAME_LOG=1 prints frames per second and their build /
   // raster time (desktop smoothness checks).
   if (!kIsWeb && Platform.environment['BYTE_FRAME_LOG'] == '1') FrameLog.start();
