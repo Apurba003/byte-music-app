@@ -1657,9 +1657,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   @override
   Future<void> stop() async {
     _wantPlaying = false;
-    _pushMediaSession(force: true);
     _userStopped =
         true; // 1.4.5: only Stop (or a swipe) takes the notification away
+    _pushMediaSession(force: true);
     _loadToken++; // cancel any in-flight recovery/skip: Stop means stop (2.0)
     _deckToken = -1;
     _deckReady = false;
@@ -2610,6 +2610,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (sleep.value.$1 == SleepMode.endOfTrack) {
         _wantPlaying = false;
         sleep.value = (SleepMode.off, null);
+        _pushMediaSession(force: true);
         await _cur.pause();
         await _cur.seek(Duration.zero);
         return;
@@ -2648,10 +2649,12 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           );
         } else {
           _wantPlaying = false;
+          _pushMediaSession(force: true);
           await _cur.pause();
         }
       } else {
         _wantPlaying = false;
+        _pushMediaSession(force: true);
         await _cur.pause();
         await _cur.seek(Duration.zero);
       }
