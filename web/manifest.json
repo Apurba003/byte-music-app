@@ -6,7 +6,7 @@
   "background_color": "#0B0B0D",
   "theme_color": "#0B0B0D",
   "description": "Byte \u2014 music, by Apurba Laskar",
-  "orientation": "any",
+  "orientation": "portrait",
   "prefer_related_applications": false,
   "icons": [
     {

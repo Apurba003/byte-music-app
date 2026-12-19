@@ -4,7 +4,7 @@
   <base href="$FLUTTER_BASE_HREF">
   <meta charset="UTF-8">
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="description" content="Byte - music by Apurba Laskar">
   <meta name="theme-color" content="#0B0B0D">
   <meta name="color-scheme" content="dark light">
@@ -22,7 +22,16 @@
   <link rel="preconnect" href="https://ymnmrxgbjgvtavzyohdp.supabase.co" crossorigin>
   <title>Byte</title>
   <style>
-    html, body { margin: 0; height: 100%; background: #0B0B0D; overscroll-behavior: none; }
+    /* App behaviour, not a web page (Apu: zoom mat karne dena, ekdam
+       music app ki tarah behave kare): no pinch/double-tap zoom, no
+       rubber-band scroll, no tap flash/callout, no text auto-inflation. */
+    html, body { margin: 0; height: 100%; background: #0B0B0D; overscroll-behavior: none;
+      touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+      -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; }
+    body { position: fixed; inset: 0; overflow: hidden; }
+    /* iOS Safari zooms into any focused input under 16px; Flutter's
+       hidden editing input included. 16px keeps the layout still. */
+    input, textarea, select { font-size: 16px !important; }
     #byte-splash { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
       gap: 22px; background: radial-gradient(120% 80% at 50% 20%, #2a0a14 0%, #0B0B0D 60%); color: #fff;
       font: 600 15px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; transition: opacity .35s ease; z-index: 10; }
@@ -45,6 +54,14 @@
     <div class="by">© 2026 Apurba Laskar</div>
   </div>
   <noscript>Byte needs JavaScript turned on.</noscript>
+  <script>
+    // iOS Safari ignores user-scalable=no for pinch; block its gesture
+    // events so the app never zooms like a web page.
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach(function (ev) {
+      document.addEventListener(ev, function (e) { e.preventDefault(); }, { passive: false });
+    });
+    document.addEventListener('dblclick', function (e) { e.preventDefault(); }, { passive: false });
+  </script>
   <script>
     window.addEventListener('flutter-first-frame', function () {
       window.__byteFirstFrame = performance.now();
