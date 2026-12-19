@@ -277,14 +277,34 @@ class Services {
 
     cloud.addListener(() => unawaited(follow()));
     await follow();
-    void note() {
+    // Remote now-playing sync (shared web/Android/Windows): the same
+    // Byte account changing the song on another device switches the
+    // song playing here too. Idle here = keep the continue offer.
+    sync.onRemoteCommand = (now) {
+      if (player.current.value == null || now.item == null) return false;
+      unawaited(() async {
+        if (player.current.value?.id == now.item!.id) {
+          await player.seek(now.position);
+          if (now.playing) {
+            await player.play();
+          } else {
+            await player.pause();
+          }
+          return;
+        }
+        await player.playItems(now.items, start: now.index, startPaused: !now.playing);
+        if (now.position > const Duration(seconds: 2)) await player.seek(now.position);
+      }());
+      return true;
+    };
+    void note({bool immediate = false}) {
       if (!sync.active) return;
       final q = player.queueModel;
-      unawaited(sync.notePlaying(q.playOrder, q.position, player.position, playing: player.playing));
+      unawaited(sync.notePlaying(q.playOrder, q.position, player.position, playing: player.playing, immediate: immediate));
     }
 
-    player.current.addListener(note);
-    player.playbackState.map((s) => s.playing).distinct().listen((_) => note());
+    player.current.addListener(() => note(immediate: true));
+    player.playbackState.map((s) => s.playing).distinct().listen((_) => note(immediate: true));
     Timer.periodic(const Duration(seconds: 30), (_) {
       if (player.playing) note();
     });
