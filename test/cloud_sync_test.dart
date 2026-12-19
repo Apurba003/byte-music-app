@@ -259,6 +259,43 @@ void main() {
     expect(a.sync.remoteNow.value!.item!.id, 'q2');
   });
 
+  test('remote command: other device song change switches this device, no loop', () async {
+    final (a, b) = await two();
+    await a.signIn();
+    await b.signIn();
+    final songs = [for (var i = 0; i < 3; i++) Item(kind: ItemKind.song, id: 'r$i', title: 'R$i')];
+    final appliedB = <String>[];
+    final appliedA = <String>[];
+    b.sync.onRemoteCommand = (now) {
+      appliedB.add(now.item!.id);
+      return true; // a song was playing on B: switched
+    };
+    a.sync.onRemoteCommand = (now) {
+      appliedA.add(now.item!.id);
+      return true;
+    };
+    // A changes song -> B switches at once, no continue offer left.
+    await a.sync.notePlaying(songs, 1, const Duration(seconds: 5), playing: true, immediate: true);
+    await a.sync.syncNow();
+    await b.settle();
+    expect(appliedB, ['r1']);
+    expect(b.sync.remoteNow.value, isNull);
+    // B's player reports the switched song locally: echo, must not
+    // bounce back to A as a fresh command.
+    await b.sync.notePlaying(songs, 1, const Duration(seconds: 6), playing: true, immediate: true);
+    await b.sync.syncNow();
+    await a.settle();
+    expect(appliedA, isEmpty);
+    // Same command pulled again does not re-apply.
+    await b.settle();
+    expect(appliedB, ['r1']);
+    // A real change on B still goes to A.
+    await b.sync.notePlaying(songs, 2, Duration.zero, playing: true, immediate: true);
+    await b.sync.syncNow();
+    await a.settle();
+    expect(appliedA, ['r2']);
+  });
+
   test('server not set up yet: says so, everything stays on the phone and waits', () async {
     final (a, _) = await two();
     server.notReady = true;

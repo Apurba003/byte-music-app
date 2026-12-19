@@ -120,14 +120,16 @@ void main() {
     };
     ByteAudioHandler.webFallbackUrl = (it, quality) async {
       return switch (it.id) {
-        aId => Uri.parse('https://cdn.example/$aId.mp4'),
+        aId => Uri.parse('https://cdn.example/$aId.mp4?sig=one'),
         cId => Uri.parse('https://cdn.example/$cId.mp4'),
-        // Catalogue wrong match: B first resolves to A's audio link.
+        // Catalogue wrong match: B first resolves to A's audio file,
+        // re-signed (different query, same path). Exact-string link
+        // ownership missed this and A replayed under B's title.
         // Only after invalidation does the fresh search find B's own.
         bId => Uri.parse(
           bResearched
               ? 'https://cdn.example/$bId.mp4'
-              : 'https://cdn.example/$aId.mp4',
+              : 'https://cdn.example/$aId.mp4?sig=two',
         ),
         _ => null,
       };
