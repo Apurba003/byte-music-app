@@ -331,7 +331,14 @@ class CloudSync extends ChangeNotifier {
   final List<StreamSubscription> _subs = [];
   SyncBackend? _backend;
   StreamSubscription<void>? _remoteSub;
-  Timer? _timer, _poll;
+  Timer? _timer, _poll, _nowPoll;
+  bool _nowPolling = false;
+
+  /// 2.0.26 (Apu): remote now-playing har 5 second check, taki dusre
+  /// device ka naya song / current situation accurate rahe. Halka
+  /// poll: sirf seq ke aage ke rows, sirf 'now' apply, seq aage nahi
+  /// badhta (poora sync apne 1-minute poll + realtime par rehta hai).
+  static const nowPollEvery = Duration(seconds: 5);
   bool _busy = false, _again = false;
   String? _uid;
   AppLifecycleListener? _life;
@@ -409,6 +416,8 @@ class CloudSync extends ChangeNotifier {
     _backend = backendFor();
     _remoteSub = _backend!.changes().listen((_) => _schedule(const Duration(milliseconds: 400)));
     _poll = Timer.periodic(const Duration(minutes: 1), (_) => syncNow());
+    _nowPoll?.cancel();
+    _nowPoll = Timer.periodic(nowPollEvery, (_) => unawaited(pollRemoteNow()));
     _life ??= _lifecycle();
     await syncNow();
   }
@@ -439,6 +448,8 @@ class CloudSync extends ChangeNotifier {
   Future<void> _stopBackend() async {
     _timer?.cancel();
     _poll?.cancel();
+    _nowPoll?.cancel();
+    _nowPoll = null;
     await _remoteSub?.cancel();
     _remoteSub = null;
     await _backend?.close();
@@ -531,6 +542,25 @@ class CloudSync extends ChangeNotifier {
     final p = _pending..add('now|playing');
     await _setPending(p);
     if (active) _schedule(immediate ? const Duration(milliseconds: 300) : (playing ? lazyEvery : debounce));
+  }
+
+  /// 5-second remote now-playing check (see [nowPollEvery]). Overlap
+  /// guard: slow network par duplicate poll nahi banta.
+  Future<void> pollRemoteNow() async {
+    final b = _backend;
+    if (b == null || _uid == null || _nowPolling || _busy) return;
+    _nowPolling = true;
+    try {
+      final seq = (_meta?.get('seq') as int?) ?? 0;
+      final rows = await b.pull(seq);
+      for (final r in rows) {
+        if (r.collection == 'now') await _applyNow(r);
+      }
+    } catch (_) {
+      // offline: agla 5s poll / 1-minute full sync sambhal lega
+    } finally {
+      _nowPolling = false;
+    }
   }
 
   /// Pull everything new, then send what changed here.
@@ -770,6 +800,7 @@ class CloudSync extends ChangeNotifier {
   void dispose() {
     _timer?.cancel();
     _poll?.cancel();
+    _nowPoll?.cancel();
     _life?.dispose();
     for (final s in _subs) {
       s.cancel();
