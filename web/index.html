@@ -103,6 +103,15 @@
       var queue = []; // actions Dart has not consumed yet (drain())
       var lastMeta = null;
       var expectedSrc = ''; // stream URL of the song Dart says is current
+      var lastState = ''; // last playbackState WE wrote (dedupe: icon flip)
+      var lastPos = -1, lastDur = -1, lastRate = -1, lastPosAt = 0;
+      function setState(v) {
+        // Sirf asal change par likho: baar-baar wahi state likhna +
+        // dusre writers se takrana Control Center icon flip karta tha.
+        if (v === lastState) return;
+        lastState = v;
+        try { if ('mediaSession' in navigator) navigator.mediaSession.playbackState = v; } catch (e) {}
+      }
       function act(name, seek) {
         var entry = [name, seek == null ? null : seek];
         queue.push(entry);
@@ -174,11 +183,9 @@
             else if (el && name === 'seekto' && seek != null) el.currentTime = seek;
             else if (el && (name === 'seekforward' || name === 'seekbackward')) el.currentTime = Math.max(0, el.currentTime + (seek || 0));
           } catch (e) {}
-          try {
-            if ('mediaSession' in navigator && (name === 'play' || name === 'pause')) {
-              navigator.mediaSession.playbackState = name === 'play' ? 'playing' : 'paused';
-            }
-          } catch (e) {}
+          if (name === 'play' || name === 'pause') {
+            setState(name === 'play' ? 'playing' : 'paused');
+          }
           act(name, seek);
         };
       }
@@ -207,12 +214,15 @@
         el.__byteWatched = true;
         ['play', 'playing', 'pause', 'ended'].forEach(function (ev) {
           el.addEventListener(ev, function () {
-            try {
-              if ('mediaSession' in navigator) {
-                navigator.mediaSession.playbackState =
-                  (!el.paused && !el.ended) ? 'playing' : 'paused';
-              }
-            } catch (e) {}
+            // Sirf CURRENT song wala element icon badle: dusre/prepared
+            // element ka pause 'paused' likh deta tha, phir Dart push
+            // 'playing' — icon har ~1 sec flip (Apu video).
+            var isCurrent = expectedSrc
+              ? sameSrc(el.currentSrc, expectedSrc)
+              : el === activeAudio();
+            if (isCurrent) {
+              setState((!el.paused && !el.ended) ? 'playing' : 'paused');
+            }
             // Only the CURRENT song's element may advance the queue:
             // an 'ended' from the prepared/idle/previous element used
             // to switch the UI while the old song kept sounding.
@@ -279,13 +289,21 @@
               });
             } catch (e) {}
           }
-          try { ms.playbackState = playing ? 'playing' : 'paused'; } catch (e) {}
+          setState(playing ? 'playing' : 'paused');
           if (duration > 0 && isFinite(duration)) {
             var pos = Math.min(Math.max(0, position || 0), duration);
-            try {
-              ms.setPositionState({ duration: duration, position: pos, playbackRate: playing ? (rate > 0 ? rate : 1) : 0 });
-            } catch (e) {
-              try { ms.setPositionState({ duration: duration, position: pos, playbackRate: rate > 0 ? rate : 1 }); } catch (e2) {}
+            var r = playing ? (rate > 0 ? rate : 1) : 0;
+            var nowMs = Date.now();
+            var expected = lastPos + (lastRate > 0 ? (nowMs - lastPosAt) / 1000 * lastRate : 0);
+            // Position iOS khud extrapolate karta hai rate se: sirf
+            // asal jump / duration / rate change par dobara likho.
+            if (duration !== lastDur || r !== lastRate || Math.abs(pos - expected) > 1.5) {
+              lastPos = pos; lastDur = duration; lastRate = r; lastPosAt = nowMs;
+              try {
+                ms.setPositionState({ duration: duration, position: pos, playbackRate: r });
+              } catch (e) {
+                try { ms.setPositionState({ duration: duration, position: pos, playbackRate: rate > 0 ? rate : 1 }); } catch (e2) {}
+              }
             }
           }
         }
