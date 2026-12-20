@@ -302,6 +302,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   void _setExpectedWebSrc(String? url) {
     _expectedWebSrc = url;
+    if (url != null && url.isNotEmpty && current.value != null) {
+      try {
+        _noteWebUrl(Uri.parse(url), current.value!.id);
+      } catch (_) {}
+    }
     if (webLockMode) MediaSessionBridge.setExpectedSrc(url);
   }
 
@@ -652,6 +657,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       // leaves the element paused — that, and only that, retries.
       final deck = _cur;
       final posAtCall = _eventPosMs[deck] ?? 0;
+      final webPosAtCall = webLockMode ? (webAudioState()?.posMs ?? -1) : -1;
       Future<void>.delayed(
         Duration(milliseconds: webLockMode ? 1800 : 900),
         () {
@@ -695,6 +701,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             // is the watchdog's 6 s job, not a 1.8 s guess). Only a
             // paused element proves the play() was dropped.
             if (!st.paused) return;
+            // Position badh raha hai = gaana baj raha hai, paused
+            // report pal-bhar ka hai: pause/play retry cycle mat banao.
+            if (webPosAtCall >= 0 && st.posMs > webPosAtCall + 500) return;
             _playDeck(token, attempt: attempt + 1);
             return;
           }
@@ -797,15 +806,104 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _pushMediaSession(force: true);
   }
 
+  int _ticksSinceRefresh = 0;
+  String? _lastBcKey;
+  int _lastBcPosMs = 0;
+  int _lastBcAtMs = 0;
+
+  /// 2.0.26 (Apu): har 5 second web app apne aap refresh — page reload
+  /// NAHI (music ruk jayega), sirf state asal <audio> element se sync:
+  /// title/thumbnail/lyrics (current + mediaItem), position clock,
+  /// play/pause aur lock media session. UI purane gaane par atka hai
+  /// aur element dusra gaana BAJA raha hai toh UI ko audio ke hisaab
+  /// se sahi karo; audio sahi hai toh sirf UI refresh — gaana
+  /// restart/skip kabhi nahi. Loading/gap/fade mein haath nahi:
+  /// wahan UI jaan-boojh kar naye gaane par hai aur element purana
+  /// (paused) dikha sakta hai, use stale maan-na 2.0.24 skip bug tha.
+  /// Maujooda 250ms tick par chalta hai (20 tick = 5s): naya timer
+  /// nahi, leak/duplicate nahi, lite.
+  void refreshNowState() {
+    if (!webLockMode || remote != null || current.value == null) return;
+    if (loading.value || inGap || _fading) return;
+    final st = webAudioState();
+    if (st != null && st.src.isNotEmpty && !st.paused) {
+      String? owner;
+      try {
+        owner = _webUrlOwner[_webUrlKey(Uri.parse(st.src))];
+      } catch (_) {}
+      if (owner != null && owner != current.value!.id) {
+        final order = queueModel.playOrder;
+        final idx = order.indexWhere((e) => e.id == owner);
+        if (idx >= 0) {
+          // Audio sach hai, UI stale tha: sirf UI ko audio par lao.
+          queueModel.jumpTo(idx);
+          current.value = order[idx];
+          currentStream.value = _streamFor[owner];
+          _setExpectedWebSrc(st.src);
+          _prevWebSrcKey = null;
+          _deckToken = _loadToken;
+          _deckReady = true;
+          clock.set(st.posMs, playing: true, speed: settings.speed, hard: true);
+          _publish(mediaItemFor(order[idx]));
+          queueVersion.value++;
+          _broadcast(_cur);
+          _pushMediaSession(force: true);
+          return;
+        }
+      }
+    }
+    // Audio sahi / unknown: position element se accurate. Play/pause
+    // listener ki intent (lockPlaying) hi rahega: element ka pal-bhar
+    // ka paused (buffering/system) icon flip karta tha har ~1 sec
+    // (Apu video: Control Center pause->play->pause). Asal pause par
+    // intent bhi paused hoti hai; dropped play watchdog resume karega,
+    // icon stable 'playing' rahega.
+    if (st != null && _deckIsCurrent) {
+      clock.set(
+        st.posMs,
+        playing: lockPlaying,
+        speed: settings.speed,
+        hard: (st.posMs - clock.nowMs).abs() > 1500,
+      );
+    }
+    _broadcast(_cur);
+    _pushMediaSession(force: true);
+  }
+
+  // Last media-session push, for dedupe (2.0.26 icon-flip fix):
+  // playbackState sirf asal change par jaye. Har broadcast par
+  // 'playing' re-assert + dusre element ke pause par JS 'paused'
+  // = Control Center icon har ~1 sec flip (Apu video).
+  String? _lastPushKey;
+  int _lastPushPosMs = 0;
+  int _lastPushAtMs = 0;
+
+  /// Actual bridge pushes (tests assert no duplicate churn).
+  int mediaPushCount = 0;
+
   /// Push metadata + position to the web Media Session (lock screen).
   void _pushMediaSession({bool force = false}) {
     if (!webLockMode) return;
     final it = current.value;
     if (it == null) return;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final art = it.thumbAt(512);
+    final key = '${it.id}|$lockPlaying|$art|${settings.speed}';
+    final posMs = position.inMilliseconds;
+    final elapsed = now - _lastPushAtMs;
+    final expectedPos = _lastPushPosMs +
+        (lockPlaying ? (elapsed * settings.speed).round() : 0);
+    if (key == _lastPushKey &&
+        elapsed < 5000 &&
+        (posMs - expectedPos).abs() < 2000) {
+      return; // duplicate: state/position wahi hai, push mat karo
+    }
     if (!force && now - _lastMediaPushMs < 900) return;
     _lastMediaPushMs = now;
-    final art = it.thumbAt(512);
+    _lastPushKey = key;
+    _lastPushPosMs = posMs;
+    _lastPushAtMs = now;
+    mediaPushCount++;
     MediaSessionBridge.update(
       title: it.title,
       artist: it.artistLine,
@@ -2750,6 +2848,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         handleMediaAction(a.action, seekSeconds: a.seek);
       }
     }
+    // 2.0.26: 5-second state refresh (20 x 250ms tick), web only.
+    if (webLockMode && ++_ticksSinceRefresh >= 20) {
+      _ticksSinceRefresh = 0;
+      refreshNowState();
+    }
     _maybeSaveResume(); // 1.4.5: last song + spot survive Byte being closed
     final p = _cur;
     if (_deckToken == _loadToken && p.processingState == ProcessingState.ready)
@@ -2759,12 +2862,21 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         p.playing &&
         p.processingState == ProcessingState.ready)
       _notePosition(current.value, p.position);
-    if (!loading.value && _deckIsCurrent && p.playing)
-      clock.set(
-        p.position.inMilliseconds,
-        playing: p.processingState == ProcessingState.ready,
-        speed: p.speed,
-      );
+    if (!loading.value && _deckIsCurrent && p.playing) {
+      // Web: element ki position hi sach hai; just_audio position
+      // peeche reh sakti hai aur 5s refresh ki sahi position ko
+      // overwrite kar deti thi (lyrics/timestamp galat).
+      final st = webLockMode ? webAudioState() : null;
+      if (st != null && (st.src.isEmpty || _srcMatches(st.src))) {
+        clock.set(st.posMs, playing: lockPlaying, speed: p.speed);
+      } else {
+        clock.set(
+          p.position.inMilliseconds,
+          playing: p.processingState == ProcessingState.ready,
+          speed: p.speed,
+        );
+      }
+    }
     _watchdog(p);
     // Gap timer throttled in background/lock screen: tick starts it late rather than never.
     if (inGap && gapEndsAt != null && DateTime.now().isAfter(gapEndsAt!))
@@ -2812,6 +2924,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final rawPosMs = webLockMode ? (webSt?.posMs ?? -1) : (_eventPosMs[p] ?? 0);
     if (_wantPlaying &&
         (!webLockMode || webSt != null) &&
+        // Element baja raha hai (not paused, ready) = sounding, chahe
+        // position report frozen lage: nudge pause/play cycle banata
+        // tha aur icon flip karta tha. Sirf paused/stalled element.
+        (!webLockMode || (webSt!.paused || webSt.readyState < 2)) &&
         remote == null &&
         !loading.value &&
         !inGap &&
@@ -3372,7 +3488,36 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // While a tapped song loads the deck still holds the old one: report
     // the new song's intent and frozen spot, not the old song's progress
     // (2.0.4 QA: lock-screen seek bar jumped with the previous song).
-    final playingNow = loading.value ? playing : (p.playing || inGap);
+    // Web: intent hi icon hai. Deck ka pal-bhar ka paused (retry
+    // pause/play, buffering) broadcast hota toh Control Center icon
+    // har ~1 sec flip karta tha (Apu video).
+    final playingNow = webLockMode
+        ? (lockPlaying || (loading.value && playing))
+        : (loading.value ? playing : (p.playing || inGap));
+    // 2.0.26 icon-flip fix: duplicate playbackState audio_service_web
+    // tak mat bhejo — woh har state par mediaSession.playbackState
+    // likhta hai aur dusre writers se takra kar icon flip karta tha.
+    // Sirf asal change (play/pause/processing/index/seek jump) ya
+    // 5-second refresh par naya state jaye.
+    final bcPosMs = (_restoredAt ??
+            (loading.value || !_deckIsCurrent || webLockMode
+                ? Duration(milliseconds: clock.nowMs)
+                : p.position))
+        .inMilliseconds;
+    final bcKey =
+        '$playingNow|${p.processingState}|${queueModel.position}|${error.value}|${queueModel.shuffle}|${queueModel.repeat}|$_userStopped|${loading.value}|${p.duration?.inMilliseconds}';
+    final bcNow = DateTime.now().millisecondsSinceEpoch;
+    final bcElapsed = bcNow - _lastBcAtMs;
+    final bcExpected = _lastBcPosMs +
+        (playingNow ? (bcElapsed * settings.speed).round() : 0);
+    if (bcKey == _lastBcKey &&
+        bcElapsed < 5000 &&
+        (bcPosMs - bcExpected).abs() < 1500) {
+      return;
+    }
+    _lastBcKey = bcKey;
+    _lastBcPosMs = bcPosMs;
+    _lastBcAtMs = bcNow;
     playbackState.add(
       PlaybackState(
         controls: [
@@ -3403,7 +3548,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         playing: playingNow,
         updatePosition:
             _restoredAt ??
-            (loading.value || !_deckIsCurrent
+            (loading.value || !_deckIsCurrent || webLockMode
                 ? Duration(milliseconds: clock.nowMs)
                 : p.position),
         bufferedPosition: loading.value || !_deckIsCurrent
