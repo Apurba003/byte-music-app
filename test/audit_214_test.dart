@@ -21,9 +21,10 @@ void main() {
   group('2.0.14 sound level sync', () {
     test('quiet songs are boosted to the same level, never past full', () {
       expect(loudnessGain(-20), 1.0, reason: 'quiet song boosted');
-      expect(loudnessGain(-17), 1.0);
-      expect(loudnessGain(-14), closeTo(0.708, 0.001));
-      expect(loudnessGain(-8), closeTo(0.355, 0.001), reason: 'loud song turned down');
+      expect(loudnessGain(-15), 1.0);
+      // 2.0.25: -15 LUFS target = web level (0.89 at reference -14).
+      expect(loudnessGain(-14), closeTo(0.891, 0.001));
+      expect(loudnessGain(-8), closeTo(0.447, 0.001), reason: 'loud song turned down');
       expect(loudnessGain(0), 0.21);
     });
 
@@ -36,8 +37,8 @@ void main() {
       while (sv.player.gainForTest(it.id) == null && DateTime.now().isBefore(end)) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
-      // Fake catalogue loudness is +3 dB → gain 0.5 with headroom.
-      expect(sv.player.gainForTest(it.id), closeTo(0.5, 0.01));
+      // Fake catalogue loudness is +3 dB → gain 0.63 with 1 dB headroom.
+      expect(sv.player.gainForTest(it.id), closeTo(0.631, 0.01));
       await sv.player.disposeAll();
     });
   });

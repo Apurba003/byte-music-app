@@ -174,8 +174,8 @@ void main() {
     await until(() => playingDecks().length == 1 && playingDecks().first.uri!.contains('skpAAAAAAA3'));
     final d = playingDecks().first;
     expect(d.speed, 1.0);
-    // normalized volume again (YouTube loudness +3 dB → gain 0.5)
-    await until(() => d.volume > 0.49 && d.volume < 0.6);
+    // normalized volume again (YouTube loudness +3 dB → gain 0.63, 2.0.25)
+    await until(() => d.volume > 0.62 && d.volume < 0.7);
   });
 
   test('seek during a blend: blend ends cleanly on the new song', () async {
