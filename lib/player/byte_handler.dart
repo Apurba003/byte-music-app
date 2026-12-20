@@ -307,19 +307,26 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// After a web load, prove the element switched: wait briefly for
   /// currentSrc to leave the previous song's file / reach the new
-  /// one. Still on the old file after the wait = throw, so the
+  /// one. Still SOUNDING the old file after the wait = throw, so the
   /// fresh-link retry runs with the old song silent — never play
   /// the previous song under the next title (Apu 2.0.23).
+  /// A PAUSED element still reporting the previous file is not
+  /// sounding it: after a natural end currentSrc lags until the new
+  /// play() lands, and failing that as a load error skipped the
+  /// whole queue song by song (Apu 2.0.24, 20 Dec). The post-play
+  /// check in _playDeckNow catches an element that then actually
+  /// sounds the previous song.
   Future<void> _verifyWebSrcSwitched() async {
     if (!webLockMode || _expectedWebSrc == null) return;
     for (var i = 0; i < 4; i++) {
       final st = webAudioState();
       if (st == null || st.src.isEmpty) return; // no truth signal
       if (_srcMatches(st.src)) return;
+      if (st.paused) return; // not sounding the old song; play decides
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     final st = webAudioState();
-    if (st != null && st.src.isNotEmpty && !_srcMatches(st.src)) {
+    if (st != null && st.src.isNotEmpty && !st.paused && !_srcMatches(st.src)) {
       webSilenceAll();
       throw StateError('audio element still on previous song');
     }
@@ -667,7 +674,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             // Element sounding a DIFFERENT stream than the current
             // song = previous song still playing under the new title.
             // Pause it and reload the current song fresh, once.
-            if (st.src.isNotEmpty && !_srcMatches(st.src)) {
+            // Paused on a lagging currentSrc is a dropped play, not
+            // the old song sounding: retry play below, never reload
+            // into the skip chain (Apu 2.0.24 sab skip).
+            if (st.src.isNotEmpty && !st.paused && !_srcMatches(st.src)) {
               webSilenceAll();
               unawaited(_cur.pause().then((_) {}, onError: (_) {}));
               if (_srcReloadToken != token && current.value != null) {
@@ -2022,6 +2032,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // which it refuses in the background — the song showed but never sounded.
     final sameDeck = webLockMode; // 2.0.22: web always the one element
     final token = ++_loadToken;
+    _autoAdvanceLoad = autoAdvance;
     _prepTries = 0;
     _tailFor = null;
     _tailTimer?.cancel();
@@ -2126,6 +2137,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _deckToken = token;
       _deckReady = _cur.processingState == ProcessingState.ready;
       clock.set(_idleFrom ?? 0, playing: false);
+      _errorSkipStreak = 0; // a song loaded: skip chain broken
       _startLoaded(token);
       loading.value = false;
       _broadcast(_cur);
@@ -2178,6 +2190,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       ); // new song starts at its own 0:00
       await _cur.setVolume(_gainFor(it));
       await _cur.setSpeed(settings.speed);
+      _errorSkipStreak = 0; // a song loaded: skip chain broken
       _startLoaded(token);
       _prefetchNextWeb();
     } catch (e) {
@@ -2206,6 +2219,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Recovery attempts for the song that's playing (a fresh song starts at 0).
   int _attempts = 0;
   bool _recovering = false;
+
+  /// This load came from a natural track end. If it fails: ONE retry,
+  /// then stay on that song paused with the error showing — never
+  /// skip on through the queue (Apu 2.0.24: sab skip ho jate ha).
+  bool _autoAdvanceLoad = false;
+
+  /// Consecutive error-driven skips with no song sounding in between.
+  /// At most one: a second failure stays put instead of eating the
+  /// queue. Reset whenever a song loads successfully.
+  int _errorSkipStreak = 0;
   final Set<String> _failedClients = {};
   int _healthyFromMs = 0;
 
@@ -2255,7 +2278,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final token = _loadToken;
     Object err = e;
     try {
-      while (!it.isLocal && _attempts < _attemptCap) {
+      while (!it.isLocal &&
+          _attempts < (_autoAdvanceLoad ? 1 : _attemptCap)) {
         _attempts++;
         if (_attempts > 1) {
           // A dropped connection: wait for it instead of burning the retries.
@@ -2303,6 +2327,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             _playDeck(token);
           }
           _healthyFromMs = startAt.inMilliseconds;
+          _errorSkipStreak = 0;
           error.value = null;
           _broadcast(_cur);
           return;
@@ -2336,23 +2361,27 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
       error.value = msg;
       _broadcast(_cur);
-      // Don't get stuck on one broken song: move on after a beat, and say
-      // so. At the queue end there is nowhere to skip to — still say so
-      // and stop cleanly instead of sitting silent/stuck (Apu: kuch song
-      // play hi nahi ho raha tha, no message).
+      // A manually tapped broken song: move on once, and say so. But a
+      // song reached by natural end (or a second failure in a row)
+      // STAYS: paused on that song with the error showing. Skipping
+      // on from there ate the whole queue (Apu 2.0.24 sab skip).
       final id = it.id;
+      final maySkip = !_autoAdvanceLoad && _errorSkipStreak == 0;
       Future.delayed(const Duration(milliseconds: 1800), () {
         // Paused while it fetched: don't skip-and-play behind their back.
         if (current.value?.id == id &&
             token == _loadToken &&
             _heldLoadToken != token &&
             error.value != null) {
-          if (queueModel.peekNext(userInitiated: true) != null) {
+          if (maySkip && queueModel.peekNext(userInitiated: true) != null) {
+            _errorSkipStreak++;
             notice.value = 'Couldn\'t play ${it.title}, skipped';
             skipToNext();
           } else {
             notice.value = 'Couldn\'t play ${it.title}';
             _wantPlaying = false;
+            if (webLockMode) webSilenceAll();
+            unawaited(_cur.pause().then((_) {}, onError: (_) {}));
             _pushMediaSession(force: true);
             _broadcast(_cur);
           }
