@@ -1335,7 +1335,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   /// The player's own volume (where the phone's media volume can't be set).
   double _appVolume = 1;
+  double get appVolume => _appVolume;
   void setAppVolume(double v) {
+    if (remote != null) {
+      // Connect/Cast: volume active device ki badlegi, yaha ki nahi.
+      _appVolume = v.clamp(0.0, 1.0);
+      unawaited(remote!.remoteVolume(_appVolume));
+      return;
+    }
     _appVolume = v.clamp(0.0, 1.0);
     _applyVolumes();
   }
@@ -2064,6 +2071,18 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         processingState: AudioProcessingState.ready,
       ),
     );
+  }
+
+  /// Connect controller view: active device par jo baj raha hai wahi
+  /// yaha dikhao — bina yaha awaaz chalaye, bina remote ko echo bheje.
+  void syncRemoteView(List<Item> items, int index, Duration position, {required bool playing}) {
+    if (items.isEmpty || index < 0 || index >= items.length) return;
+    queueModel.load(items, start: index);
+    current.value = items[index];
+    _publish(mediaItemFor(items[index]));
+    _queueChanged();
+    clock.set(position.inMilliseconds, playing: playing, hard: true);
+    remoteChanged();
   }
 
   /// The song on the remote finished: next one, same rules as here.
