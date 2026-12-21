@@ -113,7 +113,8 @@ void main() {
     expect(find.byKey(const ValueKey('sync-link-youtube')), findsOneWidget); // not signed in to YouTube Music yet
     expect(t.takeException(), isNull);
     // sign out (asks first)
-    await t.ensureVisible(find.byKey(const ValueKey('sync-sign-out')));
+    await t.scrollUntilVisible(find.byKey(const ValueKey('sync-sign-out')), 200);
+    await settle(t);
     await t.tap(find.byKey(const ValueKey('sync-sign-out')));
     await settle(t);
     expect(find.byKey(const ValueKey('glass-dialog')), findsOneWidget);
