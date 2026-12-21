@@ -94,7 +94,7 @@ class _SyncScreenState extends State<SyncScreen> {
   Widget build(BuildContext context) {
     final s = Services.i;
     return ListenableBuilder(
-      listenable: Listenable.merge([s.cloud, s.sync, s.sync.remoteNow, s.account, s.downloads]),
+      listenable: Listenable.merge([s.cloud, s.sync, s.sync.remoteNow, s.sync.devices, s.sync.activeDeviceId, s.account, s.downloads]),
       builder: (context, _) => SubPage(capWidth: true, 
         title: 'Byte account & sync',
         showProfile: false,
@@ -313,6 +313,7 @@ class _SyncScreenState extends State<SyncScreen> {
                 chevron: true,
                 onTap: () async {
                   sync.clearRemoteNow();
+                  await s.transferHere();
                   await s.player.playItems(now.items, start: now.index);
                   await s.player.seek(now.position);
                 },
@@ -320,6 +321,28 @@ class _SyncScreenState extends State<SyncScreen> {
             ],
           ),
         ],
+        const GroupLabel('Byte Connect devices'),
+        GroupCard(
+          children: [
+            GroupRow(
+              key: const ValueKey('connect-this'),
+              icon: Icons.phone_android_rounded,
+              title: 'This device',
+              subtitle: sync.isActiveDevice ? 'Playing here' : 'Tap to play here',
+              onTap: sync.isActiveDevice ? null : () => s.transferHere(),
+            ),
+            for (final d in sync.devices.value.where((d) => d.id != sync.deviceId))
+              GroupRow(
+                key: ValueKey('connect-${d.id}'),
+                icon: d.platform == 'Windows' ? Icons.laptop_windows_rounded : Icons.smartphone_rounded,
+                title: d.name,
+                subtitle: sync.activeDeviceId.value == d.id
+                    ? (d.onlineAt(DateTime.now().millisecondsSinceEpoch) ? 'Playing there · this device is the remote' : 'Offline')
+                    : (d.onlineAt(DateTime.now().millisecondsSinceEpoch) ? '${d.platform} · tap to play there' : '${d.platform} · offline'),
+                onTap: d.onlineAt(DateTime.now().millisecondsSinceEpoch) && sync.activeDeviceId.value != d.id ? () => s.transferToDevice(d) : null,
+              ),
+          ],
+        ),
         if (others.isNotEmpty) ...[
           const GroupLabel('Downloads on your other devices'),
           GroupCard(
