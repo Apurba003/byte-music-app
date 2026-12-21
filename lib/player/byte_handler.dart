@@ -810,6 +810,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   String? _lastBcKey;
   int _lastBcPosMs = 0;
   int _lastBcAtMs = 0;
+  double _lastBcSpeed = 0;
 
   /// 2.0.26 (Apu): har 5 second web app apne aap refresh — page reload
   /// NAHI (music ruk jayega), sirf state asal <audio> element se sync:
@@ -3498,18 +3499,35 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // tak mat bhejo — woh har state par mediaSession.playbackState
     // likhta hai aur dusre writers se takra kar icon flip karta tha.
     // Sirf asal change (play/pause/processing/index/seek jump) ya
-    // 5-second refresh par naya state jaye.
+    // 5-second refresh par naya state jaye. Key mein woh sab ho jo
+    // state mein dikhta hai — speed/gap/song chhuta toh asal change
+    // dab jata tha (paused speed change, gap khatam hone par speed
+    // 0 hi rehna, Listen together guest ka na uthna: CI 2.0.26).
+    // during the pause between songs (and while a tapped song loads)
+    // the next one waits at its start: no fake progress
+    // Web lock screen: speed 0 reads as paused to iOS and kills the
+    // session during the hand-off; report the real rate while playing
+    // is intended (position itself stays frozen in the clock).
+    final bcSpeed =
+        (loading.value ||
+            !_deckIsCurrent ||
+            (inGap && !p.playing) ||
+            p.processingState == ProcessingState.buffering ||
+            p.processingState == ProcessingState.loading)
+        ? (webLockMode && playingNow ? settings.speed : 0.0)
+        : p.speed;
     final bcPosMs = (_restoredAt ??
             (loading.value || !_deckIsCurrent || webLockMode
                 ? Duration(milliseconds: clock.nowMs)
                 : p.position))
         .inMilliseconds;
     final bcKey =
-        '$playingNow|${p.processingState}|${queueModel.position}|${error.value}|${queueModel.shuffle}|${queueModel.repeat}|$_userStopped|${loading.value}|${p.duration?.inMilliseconds}';
+        '$playingNow|${p.processingState}|${queueModel.position}|${current.value?.id}|$inGap|$bcSpeed|${settings.speed}|${error.value}|${queueModel.shuffle}|${queueModel.repeat}|$_userStopped|${loading.value}|${p.duration?.inMilliseconds}';
     final bcNow = DateTime.now().millisecondsSinceEpoch;
     final bcElapsed = bcNow - _lastBcAtMs;
-    final bcExpected = _lastBcPosMs +
-        (playingNow ? (bcElapsed * settings.speed).round() : 0);
+    // Expected spot pichle bheje hue speed se: gap/paused mein speed 0
+    // hai, position wahi rukni chahiye, aage badhti hui nahi.
+    final bcExpected = _lastBcPosMs + (bcElapsed * _lastBcSpeed).round();
     if (bcKey == _lastBcKey &&
         bcElapsed < 5000 &&
         (bcPosMs - bcExpected).abs() < 1500) {
@@ -3518,6 +3536,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     _lastBcKey = bcKey;
     _lastBcPosMs = bcPosMs;
     _lastBcAtMs = bcNow;
+    _lastBcSpeed = bcSpeed;
     playbackState.add(
       PlaybackState(
         controls: [
@@ -3554,19 +3573,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         bufferedPosition: loading.value || !_deckIsCurrent
             ? Duration(milliseconds: clock.nowMs)
             : p.bufferedPosition,
-        // during the pause between songs (and while a tapped song loads)
-        // the next one waits at its start: no fake progress
-        // Web lock screen: speed 0 reads as paused to iOS and kills the
-        // session during the hand-off; report the real rate while playing
-        // is intended (position itself stays frozen in the clock).
-        speed:
-            (loading.value ||
-                !_deckIsCurrent ||
-                (inGap && !p.playing) ||
-                p.processingState == ProcessingState.buffering ||
-                p.processingState == ProcessingState.loading)
-            ? (webLockMode && playingNow ? settings.speed : 0)
-            : p.speed,
+        speed: bcSpeed,
         queueIndex: queueModel.position < 0 ? null : queueModel.position,
         shuffleMode: queueModel.shuffle
             ? AudioServiceShuffleMode.all
