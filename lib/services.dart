@@ -41,6 +41,50 @@ import 'dart:io' show File, Platform;
 import 'data/usage.dart';
 import 'player/byte_handler.dart';
 import 'data/cloud_sync.dart';
+import 'core/models.dart' show Item;
+
+/// Spotify Connect controller output: controls yaha se jaate hain,
+/// gaana active device par hi bajta hai — is device par awaaz nahi.
+class ConnectOutput implements RemoteOutput {
+  final Services s;
+  ConnectOutput(this.s);
+  RemoteNow? get _now => s.sync.remoteNow.value;
+  @override
+  String get remoteName => s.sync.activeDeviceName.isEmpty ? 'another device' : s.sync.activeDeviceName;
+  @override
+  bool get remotePlaying => _now?.playing ?? false;
+  @override
+  int get positionMs {
+    final n = _now;
+    if (n == null) return 0;
+    var ms = n.position.inMilliseconds;
+    if (n.playing) ms += DateTime.now().difference(n.at).inMilliseconds;
+    return ms < 0 ? 0 : ms;
+  }
+
+  @override
+  Duration? get remoteDuration { final d = _now?.item?.durationSec; return d == null ? null : Duration(seconds: d); }
+  String get _target {
+    if (!s.sync.activeOnline) {
+      s.player.notice.value = '$remoteName is offline. Tap "This device" to play here.';
+    }
+    return s.sync.activeDeviceId.value ?? '';
+  }
+  @override
+  Future<void> load(Item it, {Duration? startAt}) {
+    final q = s.player.queueModel;
+    return s.sync.sendCommand(_target, 'play_items', items: q.playOrder, index: q.position, position: startAt ?? Duration.zero);
+  }
+
+  @override
+  Future<void> remotePlay() => s.sync.sendCommand(_target, 'play');
+  @override
+  Future<void> remotePause() => s.sync.sendCommand(_target, 'pause');
+  @override
+  Future<void> remoteSeek(Duration d) => s.sync.sendCommand(_target, 'seek', position: d);
+  @override
+  Future<void> remoteVolume(double v) => s.sync.sendCommand(_target, 'volume', volume: v);
+}
 
 /// Everything the screens talk to, created once at start-up.
 class Services {
@@ -243,10 +287,12 @@ class Services {
   CloudSync get sync => _sync ??= CloudSync(
     backendFor: () => SupabaseSyncBackend(cloud.client),
     deviceId: settings.deviceId,
+    platform: kIsWeb ? 'Web' : (defaultTargetPlatform == TargetPlatform.iOS ? 'iPhone' : (defaultTargetPlatform == TargetPlatform.windows ? 'Windows' : 'Android')),
     deviceName: () {
       final n = route.info.deviceName;
       if (n.isNotEmpty && n != 'This phone') return n;
       if (kIsWeb) return defaultTargetPlatform == TargetPlatform.iOS ? 'iPhone (web)' : 'Web browser';
+      if (defaultTargetPlatform == TargetPlatform.windows) return 'Windows PC';
       return defaultTargetPlatform == TargetPlatform.iOS ? 'iPhone' : 'Android phone';
     },
     onApplied: cloudApplied,
@@ -277,26 +323,35 @@ class Services {
 
     cloud.addListener(() => unawaited(follow()));
     await follow();
-    // Remote now-playing sync (shared web/Android/Windows): the same
-    // Byte account changing the song on another device switches the
-    // song playing here too. Idle here = keep the continue offer.
-    sync.onRemoteCommand = (now) {
-      if (player.current.value == null || now.item == null) return false;
+    // Spotify Connect (shared web/Android/Windows): ek active
+    // playback device, baki controller. Dusre device ka gaana yaha
+    // apne aap NAHI bajta; controller se command active device ko
+    // jaata hai aur gaana wahi bajta hai.
+    sync.onConnectCommand = (cmd) {
       unawaited(() async {
-        if (player.current.value?.id == now.item!.id) {
-          await player.seek(now.position);
-          if (now.playing) {
+        switch (cmd.action) {
+          case 'play_items':
+            if (cmd.items.isNotEmpty) {
+              await player.playItems(cmd.items, start: cmd.index, startPaused: !cmd.playing);
+              if (cmd.position > const Duration(seconds: 2)) await player.seek(cmd.position);
+            }
+          case 'play':
             await player.play();
-          } else {
+          case 'pause':
             await player.pause();
-          }
-          return;
+          case 'next':
+            await player.skipToNext();
+          case 'prev':
+            await player.skipToPrevious();
+          case 'seek':
+            await player.seek(cmd.position);
+          case 'volume':
+            if (cmd.volume != null) player.setAppVolume(cmd.volume!);
         }
-        await player.playItems(now.items, start: now.index, startPaused: !now.playing);
-        if (now.position > const Duration(seconds: 2)) await player.seek(now.position);
       }());
-      return true;
     };
+    sync.activeDeviceId.addListener(() => unawaited(_connectModeChanged()));
+    sync.remoteNow.addListener(_connectViewChanged);
     void note({bool immediate = false}) {
       if (!sync.active) return;
       final q = player.queueModel;
@@ -340,6 +395,64 @@ class Services {
 
   /// The owner's numbers (Settings → Admin, only for his Gmail).
   AdminApi get admin => AdminApi(() => cloud.client);
+
+  ConnectOutput? _connectOut;
+
+  /// Active device badla: controller bano (yaha chup, control waha)
+  /// ya active bano (yaha bajao). Cast chal raha ho toh haath nahi.
+  Future<void> _connectModeChanged() async {
+    if (player.remote != null && player.remote is! ConnectOutput) return;
+    if (sync.isController) {
+      _connectOut ??= ConnectOutput(this);
+      if (player.remote == null) {
+        player.remote = _connectOut;
+        await player.pauseLocalForRemote();
+      }
+      _connectViewChanged();
+    } else if (sync.isActiveDevice) {
+      final wasController = player.remote is ConnectOutput;
+      if (wasController) {
+        // Transfer yaha aaya: wahi gaana, wahi jagah se yaha bajao.
+        final now = sync.remoteNow.value;
+        player.remote = null;
+        if (player.current.value != null) {
+          await player.resumeLocalAfterRemote(now?.position ?? Duration(milliseconds: player.clock.nowMs), play: now?.playing ?? true);
+        }
+      }
+    }
+  }
+
+  /// Active device ka gaana badla: controller view wahi dikhaye,
+  /// yaha awaaz bilkul nahi.
+  void _connectViewChanged() {
+    if (!sync.isController || player.remote is! ConnectOutput) return;
+    final now = sync.remoteNow.value;
+    if (now == null || now.item == null) return;
+    player.syncRemoteView(now.items, now.index, now.position, playing: now.playing);
+  }
+
+  /// "Is device par bajao" — playback yaha transfer karo.
+  Future<void> transferHere() async {
+    final prev = sync.activeDeviceId.value;
+    await sync.claimActive();
+    if (prev != null && prev != sync.deviceId) {
+      await sync.sendCommand(prev, 'pause');
+    }
+    await _connectModeChanged();
+  }
+
+  /// Playback dusre device par bhejo; yeh device controller ban jayega.
+  Future<void> transferToDevice(ByteDevice d) async {
+    final q = player.queueModel;
+    final items = q.playOrder;
+    final pos = Duration(milliseconds: player.clock.nowMs);
+    final wasPlaying = player.playing;
+    await sync.transferTo(d.id, d.name);
+    if (items.isNotEmpty && player.current.value != null) {
+      await sync.sendCommand(d.id, 'play_items', items: items, index: q.position, position: pos, playing: wasPlaying);
+    }
+    await _connectModeChanged();
+  }
 
   /// Starts usage reporting: a "this phone is in use" ping now and every
   /// 10 minutes while playing, and each song listened to for 30 s or more.
