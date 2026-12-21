@@ -113,7 +113,7 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   void _offerContinue() {
     final now = Services.i.sync.remoteNow.value;
     final it = now?.item;
-    if (it == null || !mounted || Services.i.player.current.value != null) return;
+    if (it == null || !mounted || Services.i.player.current.value != null || Services.i.sync.isController) return;
     final m = ScaffoldMessenger.maybeOf(context);
     m?.hideCurrentSnackBar();
     m?.showSnackBar(
@@ -125,6 +125,7 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
           onAction: () async {
             m.hideCurrentSnackBar();
             Services.i.sync.clearRemoteNow();
+            await Services.i.transferHere();
             await Services.i.player.playItems(now.items, start: now.index);
             await Services.i.player.seek(now.position);
           },

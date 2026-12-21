@@ -285,11 +285,14 @@ class PlayerBottomRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = Services.i;
     return ListenableBuilder(
-      listenable: Listenable.merge([s.route, s.cast, s.settings, s.party]),
+      listenable: Listenable.merge([s.route, s.cast, s.settings, s.party, s.sync, s.sync.devices, s.sync.activeDeviceId]),
       builder: (context, _) {
         final casting = s.cast.connected;
-        final label = casting ? (s.cast.device?.name ?? 'Cast') : s.route.info.label;
-        final icon = casting
+        final controlling = s.sync.isController;
+        final label = controlling ? s.sync.activeDeviceName : (casting ? (s.cast.device?.name ?? 'Cast') : s.route.info.label);
+        final icon = controlling
+            ? Icons.speaker_rounded
+            : casting
             ? Icons.cast_connected_rounded
             : switch (s.route.info.outputType) {
                 'bluetooth' => Icons.bluetooth_audio_rounded,
@@ -314,7 +317,7 @@ class PlayerBottomRow extends StatelessWidget {
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _RoundIcon(icon: icon, tooltip: 'Audio output', on: casting, onTap: () => showOutputSheet(context)),
+                      _RoundIcon(icon: icon, tooltip: 'Audio output', on: casting || controlling, onTap: () => showOutputSheet(context)),
                       const SizedBox(height: 2),
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 150),
@@ -743,7 +746,7 @@ Future<void> showOutputSheet(BuildContext context) {
     isScrollControlled: true,
     builder: (c) => SafeArea(
       child: ListenableBuilder(
-        listenable: Listenable.merge([s.route, s.cast, s.player.currentStream]),
+        listenable: Listenable.merge([s.route, s.cast, s.player.currentStream, s.sync, s.sync.devices, s.sync.activeDeviceId]),
         builder: (c, _) {
           final info = s.route.info;
           final casting = s.cast.connected;
@@ -770,6 +773,37 @@ Future<void> showOutputSheet(BuildContext context) {
                   trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white70),
                   onTap: () => showCastDialog(c),
                 ),
+                if (s.sync.active) ...[
+                  const SizedBox(height: 16),
+                  Text('Byte Connect', style: Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 4),
+                  Text(
+                    s.sync.isController
+                        ? (s.sync.activeOnline ? 'Playing on ${s.sync.activeDeviceName} · this device is only the remote' : '${s.sync.activeDeviceName} is offline · tap This device to play here')
+                        : 'Pick a device: the song plays there, this device becomes the remote',
+                    style: const TextStyle(color: Colors.white70, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 8),
+                  _OutCard(
+                    icon: Icons.phone_android_rounded,
+                    title: 'This device',
+                    subtitle: s.sync.isActiveDevice ? 'Playing here' : 'Play here',
+                    trailing: s.sync.isActiveDevice ? const Icon(Icons.check_rounded, color: Colors.white) : null,
+                    onTap: s.sync.isActiveDevice ? null : () => s.transferHere(),
+                  ),
+                  for (final d in s.sync.devices.value.where((d) => d.id != s.sync.deviceId)) ...[
+                    const SizedBox(height: 8),
+                    _OutCard(
+                      icon: d.platform == 'Windows' ? Icons.laptop_windows_rounded : (d.platform == 'Web' ? Icons.language_rounded : Icons.smartphone_rounded),
+                      title: d.name,
+                      subtitle: s.sync.activeDeviceId.value == d.id
+                          ? (d.onlineAt(DateTime.now().millisecondsSinceEpoch) ? 'Playing here · you are the remote' : 'Offline')
+                          : (d.onlineAt(DateTime.now().millisecondsSinceEpoch) ? '${d.platform} · tap to play there' : '${d.platform} · offline'),
+                      trailing: s.sync.activeDeviceId.value == d.id ? const Icon(Icons.graphic_eq_rounded, color: Colors.white) : null,
+                      onTap: d.onlineAt(DateTime.now().millisecondsSinceEpoch) && s.sync.activeDeviceId.value != d.id ? () => s.transferToDevice(d) : null,
+                    ),
+                  ],
+                ],
                 const SizedBox(height: 8),
                 Container(
                   padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
