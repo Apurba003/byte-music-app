@@ -119,6 +119,10 @@ class StreamResolver {
   /// stream arrived inside the cap is kept; the sweep never blocks
   /// play past it. Tests shorten.
   Duration sweepTimeout = const Duration(seconds: 4);
+
+  /// Overall cap for one resolve (all clients/attempts/probes):
+  /// gaana loading par 60s atka na rahe (2.0.30). Tests shorten.
+  Duration resolveDeadline = const Duration(seconds: 18);
   StreamResolver(this.yt, {this.retryPause = const Duration(milliseconds: 300)});
 
   /// Resolves a playable audio stream. Each candidate client's stream is
@@ -139,17 +143,30 @@ class StreamResolver {
         !c.$3.expired &&
         !(q == AudioQuality.high && c.$3.bitrate < lowBitrate)) return c.$3;
     Object? lastError;
+    final deadlineAt =
+        DateTime.now().millisecondsSinceEpoch + resolveDeadline.inMilliseconds;
+    Duration remaining() => Duration(
+        milliseconds:
+            deadlineAt - DateTime.now().millisecondsSinceEpoch);
+    Duration capped(Duration d) {
+      final r = remaining();
+      return r < d ? (r.isNegative ? Duration.zero : r) : d;
+    }
+
     final order = [...playerClients.where((c) => !avoid.contains(c.name)), ...playerClients.where((c) => avoid.contains(c.name))];
     for (final client in order) {
+      if (remaining() <= Duration.zero) {
+        throw TimeoutException('stream resolve deadline', resolveDeadline);
+      }
       // A network hiccup on the good client must not push playback onto a
       // client whose streams stop after 1 MB: each client gets a second try.
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
-          final p = await yt.player(videoId, clients: [client]).timeout(clientTimeout);
+          final p = await yt.player(videoId, clients: [client]).timeout(capped(clientTimeout));
           final s = pickAudioStream(p, q, preferMp4: preferMp4);
           if (s == null) break;
           if (probe) {
-            final whole = await _servesWholeFile(s);
+            final whole = await _servesWholeFile(s, budget: remaining());
             if (whole == false) {
               lastError = StateError('stream from ${client.name} stops after the first part');
               break;
@@ -179,15 +196,24 @@ class StreamResolver {
             // a clearly better stream; only a proven cut-off does.
             final others = order.where((c) => c != client && !avoid.contains(c.name)).toList();
             var pending = others.length;
+            var sweepLive = true;
             final done = Completer<void>();
             for (final other in others) {
               () async {
                 try {
-                  final p2 = await yt.player(videoId, clients: [other]).timeout(clientTimeout);
+                  // Late sweep answers must not keep eating bandwidth
+                  // after the cap: their request timeout IS the cap.
+                  final p2 = await yt
+                      .player(videoId, clients: [other])
+                      .timeout(capped(sweepTimeout));
+                  if (!sweepLive) return;
                   final s2 = pickAudioStream(p2, q, preferMp4: preferMp4);
                   if (s2 != null &&
                       s2.bitrate > best.bitrate &&
-                      (!probe || await _servesWholeFile(s2) != false) &&
+                      (!probe ||
+                          await _servesWholeFile(s2, budget: remaining()) !=
+                              false) &&
+                      sweepLive &&
                       s2.bitrate > best.bitrate) {
                     best = s2;
                   }
@@ -196,8 +222,10 @@ class StreamResolver {
               }();
             }
             if (pending > 0) {
-              await done.future.timeout(sweepTimeout, onTimeout: () {});
+              await done.future.timeout(capped(sweepTimeout),
+                  onTimeout: () {});
             }
+            sweepLive = false;
             // The 50 kbps last resort is played, never cached: the
             // next tap/retry re-resolves instead of replaying it.
             if (best.bitrate >= lowBitrate) {
@@ -211,7 +239,7 @@ class StreamResolver {
           return s;
         } catch (e) {
           lastError = e;
-          await Future<void>.delayed(retryPause);
+          await Future<void>.delayed(capped(retryPause));
         }
       }
     }
@@ -221,7 +249,7 @@ class StreamResolver {
   /// true = plays to the end, false = cut off partway, null = couldn't tell.
   /// Probes just past 1 MB (where token-less streams get cut), the middle
   /// and the tail — a tail-only probe passed streams that died mid-song.
-  Future<bool?> _servesWholeFile(AudioStream s) async {
+  Future<bool?> _servesWholeFile(AudioStream s, {Duration? budget}) async {
     final len = s.contentLength;
     if (len == null) return true;
     // 2.0.29: small files used to skip the probe entirely — the dead
@@ -234,12 +262,23 @@ class StreamResolver {
         .toList()
       ..sort();
     if (spots.isEmpty) return true;
+    final probeDeadline = budget == null
+        ? null
+        : DateTime.now().millisecondsSinceEpoch + budget.inMilliseconds;
     for (final start in spots) {
+      var probeTimeout = const Duration(seconds: 5);
+      if (probeDeadline != null) {
+        final left = probeDeadline - DateTime.now().millisecondsSinceEpoch;
+        if (left <= 0) return null;
+        if (left < probeTimeout.inMilliseconds) {
+          probeTimeout = Duration(milliseconds: left);
+        }
+      }
       try {
         final r = await yt.net.get(
           Uri.parse('${s.url}&range=$start-${start + 2047}'),
           headers: s.userAgent == null ? const {} : {'User-Agent': s.userAgent!},
-          timeout: const Duration(seconds: 5),
+          timeout: probeTimeout,
         );
         if (r.status == 403 || r.status == 404 || r.status == 410) return false;
         if (r.status != 200 && r.status != 206) return null;
