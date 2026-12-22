@@ -837,6 +837,15 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> with SingleTickerPr
   late List<GlobalKey> keys;
   int active = -1;
   bool _userScrolling = false;
+
+  /// 2.0.28 lag fix: line widgets are cached by (index, capped distance,
+  /// blur/selection state) and reused as identical instances, so a line
+  /// change rebuilds only the lines near the active one instead of the
+  /// whole song. Distance is capped at ±6: far lines' props then stay
+  /// identical across line changes (their look doesn't change either —
+  /// opacity/blur already bottom out well before that).
+  final Map<String, Widget> _lineCache = {};
+  Object? _lineCacheKey;
   Timer? _resume;
   bool _first = true;
 
@@ -1009,6 +1018,45 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> with SingleTickerPr
   }
 
   Widget _list(BuildContext context, List<LyricLine> lines, {required TextStyle style, required bool fill, required LyricsClock? rc, required bool columns}) {
+    final cacheKey = Object.hash(style, fill, rc, columns, widget.color, lines.length);
+    if (cacheKey != _lineCacheKey) {
+      _lineCacheKey = cacheKey;
+      _lineCache.clear();
+    }
+    Widget lineWidget(int i) {
+      final dist = (active < 0 ? i + 1 : i - active).clamp(-6, 6);
+      final blurOff = _userScrolling || !Services.i.settings.blurLyrics;
+      final selected = LyricsPane.selection.value?.contains(i);
+      final key = '$i|$dist|$blurOff|$selected';
+      return _lineCache.putIfAbsent(
+        key,
+        () => _LineView(
+          index: i,
+          line: lines[i],
+          distance: dist,
+          clock: clock,
+          nowMs: nowMs,
+          style: style,
+          romanClock: rc,
+          columns: columns,
+          fill: fill,
+          blurOff: blurOff,
+          selected: selected,
+          onLongPress: () => _toggle(i, start: true),
+          onTap: () {
+            if (LyricsPane.selection.value != null) return _toggle(i);
+            final ms = lines[i].startMs;
+            if (widget.onSeek != null) {
+              widget.onSeek!(ms);
+            } else {
+              Services.i.player.seek(Duration(milliseconds: ms));
+              if (!Services.i.player.playing) Services.i.player.play();
+            }
+            setState(() => _userScrolling = false);
+          },
+        ),
+      );
+    }
     return NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
       child: ShaderMask(
@@ -1032,31 +1080,7 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> with SingleTickerPr
                   key: keys[i],
                   child: lines[i].isBreak
                       ? _BreakDots(clock: clock, nowMs: nowMs, beforeIndex: i + 1, color: widget.color, visible: i == active)
-                      : _LineView(
-                          index: i,
-                          line: lines[i],
-                          distance: active < 0 ? i + 1 : i - active,
-                          clock: clock,
-                          nowMs: nowMs,
-                          style: style,
-                          romanClock: rc,
-                          columns: columns,
-                          fill: fill,
-                          blurOff: _userScrolling || !Services.i.settings.blurLyrics,
-                          selected: LyricsPane.selection.value?.contains(i),
-                          onLongPress: () => _toggle(i, start: true),
-                          onTap: () {
-                            if (LyricsPane.selection.value != null) return _toggle(i);
-                            final ms = lines[i].startMs;
-                            if (widget.onSeek != null) {
-                              widget.onSeek!(ms);
-                            } else {
-                              Services.i.player.seek(Duration(milliseconds: ms));
-                              if (!Services.i.player.playing) Services.i.player.play();
-                            }
-                            setState(() => _userScrolling = false);
-                          },
-                        ),
+                      : lineWidget(i),
                 ),
             ],
           ),
@@ -1195,17 +1219,20 @@ class _LineView extends StatelessWidget {
             ? BoxDecoration(color: Colors.white.withValues(alpha: 0.10), borderRadius: BorderRadius.circular(12))
             : const BoxDecoration(),
         child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 450),
+          // 2.0.28: only lines near the active one animate. Every line
+          // restarting opacity/scale/blur tweens on each lyric change
+          // was periodic jank on tablets (beech-beech mein lag).
+          duration: d <= 4 ? const Duration(milliseconds: 450) : Duration.zero,
           curve: Curves.easeOut,
           opacity: opacity,
           child: AnimatedScale(
             scale: isActive ? 1.0 : 0.93,
             alignment: Alignment.centerLeft,
-            duration: const Duration(milliseconds: 550),
+            duration: d <= 4 ? const Duration(milliseconds: 550) : Duration.zero,
             curve: Curves.easeOutBack,
             child: TweenAnimationBuilder<double>(
               tween: Tween(end: blur),
-              duration: const Duration(milliseconds: 450),
+              duration: d <= 4 ? const Duration(milliseconds: 450) : Duration.zero,
               builder: (context, b, child) => b < 0.05
                   ? child!
                   : ImageFiltered(
