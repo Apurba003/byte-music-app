@@ -1,6 +1,6 @@
 // Byte web: keeps the app shell for offline start; always fresh when online.
 // © 2026 Apurba Laskar
-const CACHE = 'byte-shell-v1';
+const CACHE = 'byte-shell-v2';
 self.addEventListener('install', (e) => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);
@@ -21,7 +21,7 @@ self.addEventListener('fetch', (e) => {
       if (hit) return hit;
     }
     try {
-      const res = await fetch(r);
+      const res = await fetch(r, shell ? { cache: 'no-store' } : undefined);
       if (res.ok && (res.type === 'basic' || res.type === 'cors')) c.put(r, res.clone());
       return res;
     } catch (err) {

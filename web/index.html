@@ -260,6 +260,24 @@
           return out;
         },
         watch: watchElement,
+        // iOS gesture unlock (2.0.32): called synchronously inside the
+        // tap, before any async resolve. iOS only trusts play() from
+        // the gesture itself; after seconds of catalogue search the
+        // same call is refused and the song never starts.
+        unlockAudio: function () {
+          var els = document.querySelectorAll('audio');
+          for (var i = 0; i < els.length; i++) {
+            var el = els[i];
+            if (el.__byteUnlocked || !el.paused) continue;
+            try {
+              el.muted = true;
+              var pr = el.play();
+              var done = function () { try { el.pause(); el.muted = false; el.__byteUnlocked = true; } catch (e) {} };
+              if (pr && pr.then) pr.then(done, function () { el.muted = false; });
+              else done();
+            } catch (e) { try { el.muted = false; } catch (e2) {} }
+          }
+        },
         setExpectedSrc: function (url) { expectedSrc = url || ''; pauseOthers(); },
         // Pause EVERY element right now, synchronously. Dart's async
         // pause landed after the UI switch on iPhone, so the previous
@@ -353,7 +371,23 @@
   </script>
   <script>
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
-      window.addEventListener('load', function () { navigator.serviceWorker.register('byte_sw.js').catch(function () {}); });
+      var hadController = !!navigator.serviceWorker.controller;
+      var reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        // New shell took over: reload once so old code never lingers,
+        // but never cut a playing song.
+        if (!hadController || reloaded) return;
+        if (navigator.mediaSession && navigator.mediaSession.playbackState === 'playing') return;
+        reloaded = true;
+        location.reload();
+      });
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('byte_sw.js', { updateViaCache: 'none' }).then(function (reg) {
+          var check = function () { reg.update().catch(function () {}); };
+          window.addEventListener('pageshow', check);
+          document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+        }).catch(function () {});
+      });
     }
   </script>
   <script src="flutter_bootstrap.js" async></script>
