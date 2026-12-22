@@ -1139,6 +1139,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// A direct link is the wrong song when its file OR its catalogue
   /// recording already belongs to a different song this session.
   bool _webDirectIsWrong(Uri url, String id) {
+    // Slowed/lofi upload and its original are different ids but the
+    // catalogue rightly gives both the same recording/link — that is
+    // not a wrong match (2.0.32 false positive ate the song).
+    if (_sameBaseSong(id)) return false;
     if (_webUrlBelongsToOther(url, id)) return true;
     final match = webMatchId?.call(id);
     if (match == null || match.isEmpty) return false;
@@ -1162,6 +1166,38 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// (2.0.31). The link was already range-probed alive by the
   /// catalogue resolver; a load failure still alternates services in
   /// recovery via the 'Web' client name in [avoid].
+  /// Web session quality cap (2.0.32 stutter): Apple web starts at
+  /// 160, a stall-free stretch earns 320 for the next song, two
+  /// mid-song stalls step the cap down for the session. The label
+  /// always shows the quality actually playing.
+  AudioQuality? _webCap;
+  int _webStalls = 0;
+
+  AudioQuality _webQuality(AudioQuality want) {
+    if (!MediaSessionBridge.isAppleWeb && !webLockMode) return want;
+    _webCap ??= AudioQuality.normal;
+    return want.index <= _webCap!.index ? want : _webCap!;
+  }
+
+  bool _sameBaseSong(String id) {
+    final cur = current.value;
+    if (cur == null || cur.id != id) return false;
+    String base(String t) => t
+        .toLowerCase()
+        .split('|')
+        .first
+        .replaceAll(RegExp(r'\b(slowed|reverb|lofi|lo-fi|remix|cover|sped up|nightcore|8d audio|bass boosted)\b'), ' ')
+        .replaceAll(RegExp(r'[^a-z0-9 ]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final mine = base(cur.title);
+    if (mine.isEmpty) return false;
+    for (final other in queueModel.playOrder) {
+      if (other.id != id && base(other.title) == mine) return true;
+    }
+    return false;
+  }
+
   Future<AudioSource?> _catalogueSource(Item it, AudioQuality q) async {
     if (webFallbackUrl == null) return null;
     _gains[it.id] =
@@ -1169,7 +1205,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     kickLoudness(it);
     try {
       var direct =
-          await webFallbackUrl!.call(it, q).timeout(const Duration(seconds: 8));
+          await webFallbackUrl!.call(it, q).timeout(const Duration(seconds: 12));
       // A link already known to belong to a DIFFERENT song = wrong
       // catalogue match (just_audio_web does not even reload an
       // element whose src is unchanged, so it simply replays that
@@ -1181,7 +1217,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         await webInvalidate?.call(it.id);
         direct = await webFallbackUrl!
             .call(it, q)
-            .timeout(const Duration(seconds: 8));
+            .timeout(const Duration(seconds: 12));
         if (direct != null && _webDirectIsWrong(direct, it.id)) {
           await webInvalidate?.call(it.id);
           direct = null;
@@ -1258,7 +1294,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // source path; in production webLockMode defaults to kIsWeb.
     if ((kIsWeb || webLockMode) && webPlayUrl != null) {
       // No connectivity round-trip on web; the catalogue race is the wait.
-      final q = qualityOverride ?? settings.wifiQuality;
+      final q = _webQuality(qualityOverride ?? settings.wifiQuality);
       // Service alternation (2.0.31, Apu Saiyaara): recovery passes
       // the service that just failed in [avoid] ('Web' = catalogue,
       // 'Byte web' = server proxy). The retry must go to the OTHER
@@ -1271,7 +1307,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           ? const ['proxy']
           : (proxyFailed && !catalogueFailed)
               ? const ['catalogue']
-              : const ['catalogue', 'proxy'];
+              : const ['catalogue', 'proxy', 'catalogue'];
       for (final service in order) {
         if (service == 'catalogue') {
           final direct = await _catalogueSource(it, q);
@@ -1589,6 +1625,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     String? from,
     bool startPaused = false,
   }) async {
+    // iOS: unlock the element NOW, synchronously in the tap gesture,
+    // before the async catalogue resolve eats the gesture (2.0.32).
+    if (kIsWeb || webLockMode) MediaSessionBridge.unlockAudio();
     final playable = items.where((i) => i.isPlayable).toList();
     if (playable.isEmpty) return;
     // Remap start through the playable filter: callers pass an index
@@ -1877,6 +1916,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> play() async {
+    if (kIsWeb || webLockMode) MediaSessionBridge.unlockAudio();
     if (current.value == null) return;
     _wantPlaying = true;
     _userStopped = false;
@@ -2551,6 +2591,17 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     startAt = _resumeAt(it, startAt); // 2.0: never restart from 0 after a break
     if (_recovering) return; // the same failure is often reported twice
     _recovering = true;
+    // Mid-song stall on web: two of them step the session cap down
+    // (320->160->96), recovery below reloads at the same position.
+    if ((kIsWeb || webLockMode) &&
+        startAt != null &&
+        startAt > const Duration(seconds: 5)) {
+      if (++_webStalls >= 2) {
+        _webStalls = 0;
+        final cap = _webCap ?? AudioQuality.normal;
+        if (cap.index > 0) _webCap = AudioQuality.values[cap.index - 1];
+      }
+    }
     final token = _loadToken;
     Object err = e;
     try {
@@ -2583,9 +2634,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             // 50 kbps link (2.0.29). Quality steps down only to
             // normal on MP4 phones — "low" there IS itag 139.
             avoid: {..._failedClients},
-            qualityOverride: _attempts >= 4 && !_needsMp4
+            qualityOverride: _attempts >= 3 && (!_needsMp4 || webLockMode)
                 ? AudioQuality.low
-                : (_attempts >= 3 ? AudioQuality.normal : null),
+                : (_attempts >= 2 ? AudioQuality.normal : null),
           );
           if (token != _loadToken) return;
           if (!identical(_idle, _cur)) await _idle.stop();
@@ -2938,6 +2989,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         p.position.inMilliseconds - _healthyFromMs > 10000) {
       _attempts = 0;
       _failedClients.clear();
+    }
+    // Buffer stable for a minute: next song may try 320 (2.0.32).
+    if ((kIsWeb || webLockMode) &&
+        p.playing &&
+        p.processingState == ProcessingState.ready &&
+        p.position.inMilliseconds - _healthyFromMs > 60000 &&
+        _webCap == AudioQuality.normal) {
+      _webCap = AudioQuality.high;
     }
   }
 

@@ -142,6 +142,14 @@ class MediaSessionBridge {
   /// Dart-side just_audio pause() is async and on iOS could land
   /// after the UI already switched — old song sounding under the
   /// new thumbnail/lyrics (Apu 2.0.23). This lands now.
+  /// Synchronous iOS gesture unlock — call inside the tap, before
+  /// any await (2.0.32).
+  static void unlockAudio() {
+    try {
+      _js?.callMethod<JSAny?>('unlockAudio'.toJS);
+    } catch (_) {}
+  }
+
   static void silenceAll() {
     try {
       _js?.callMethod<JSAny?>('silenceAll'.toJS);
