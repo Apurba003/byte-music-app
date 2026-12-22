@@ -280,7 +280,7 @@ class WebStreamFallback {
       }));
     }
     // Hard ceiling: never sit silent/stuck on a hung catalogue.
-    return done.future.timeout(const Duration(seconds: 7), onTimeout: () => best);
+    return done.future.timeout(const Duration(seconds: 10), onTimeout: () => best);
   }
 
   /// YouTube titles are messy: "Bekhayali (Full Song) Kabir Singh |
@@ -379,18 +379,18 @@ class WebStreamFallback {
     // die); the old public API only if the official one answers
     // nothing usable. limit 20: the right version often sits below
     // covers/remixes.
-    final official = await _searchAt(it, _officialUrl(query, 20));
+    final official = await _searchAt(it, _officialUrl(query, 10));
     if (official != null) return official;
     return _searchAt(
         it,
         Uri.parse(_legacyBase)
-            .replace(queryParameters: {'query': query, 'limit': '20'}));
+            .replace(queryParameters: {'query': query, 'limit': '10'}));
   }
 
   Future<({int score, Map<String, String> links, String matchId})?>
       _searchAt(Item it, Uri url) async {
     try {
-      final res = await _c.get(url).timeout(const Duration(seconds: 5));
+      final res = await _c.get(url).timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return null;
       final body = jsonDecode(res.body) as Map;
       // Official shape: {results:[{title, subtitle, more_info:{…}}]}
@@ -651,39 +651,43 @@ class WebStreamFallback {
     [13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15, 12, 9, 0, 3, 5, 6, 11],
   ];
 
-  static int _permute(int v, List<int> table, int inBits) {
-    var out = 0;
+  // BigInt throughout: Dart web ints are JS numbers, 64-bit DES shifts
+  // silently corrupt there (2.0.31 iPhone: decrypt returned null on web
+  // while VM tests passed, so every catalogue link was dropped).
+  static BigInt _permute(BigInt v, List<int> table, int inBits) {
+    var out = BigInt.zero;
     for (final pos in table) {
-      out = (out << 1) | ((v >> (inBits - pos)) & 1);
+      out = (out << 1) | ((v >> (inBits - pos)) & BigInt.one);
     }
     return out;
   }
 
   static List<int> _desBlock(List<int> block, {required bool decrypt}) {
-    int toInt(List<int> b) =>
-        b.fold(0, (a, x) => (a << 8) | (x & 0xff));
-    // subkeys
+    BigInt toInt(List<int> b) =>
+        b.fold(BigInt.zero, (a, x) => (a << 8) | BigInt.from(x & 0xff));
+    final mask28 = BigInt.from(0xfffffff);
+    final mask32 = BigInt.from(0xffffffff);
     final k56 = _permute(toInt(_desKey), _pc1, 64);
-    var c = (k56 >> 28) & 0xfffffff;
-    var d = k56 & 0xfffffff;
-    final sub = <int>[];
+    var c = (k56 >> 28) & mask28;
+    var d = k56 & mask28;
+    final sub = <BigInt>[];
     for (final s in _shifts) {
-      c = ((c << s) | (c >> (28 - s))) & 0xfffffff;
-      d = ((d << s) | (d >> (28 - s))) & 0xfffffff;
+      c = ((c << s) | (c >> (28 - s))) & mask28;
+      d = ((d << s) | (d >> (28 - s))) & mask28;
       sub.add(_permute((c << 28) | d, _pc2, 56));
     }
     final keys = decrypt ? sub.reversed.toList() : sub;
     final ip = _permute(toInt(block), _ip, 64);
-    var l = (ip >> 32) & 0xffffffff;
-    var r = ip & 0xffffffff;
+    var l = (ip >> 32) & mask32;
+    var r = ip & mask32;
     for (final k in keys) {
       final x = _permute(r, _e, 32) ^ k;
-      var sOut = 0;
+      var sOut = BigInt.zero;
       for (var i = 0; i < 8; i++) {
-        final chunk = (x >> (42 - 6 * i)) & 0x3f;
+        final chunk = ((x >> (42 - 6 * i)) & BigInt.from(0x3f)).toInt();
         final row = ((chunk & 0x20) >> 4) | (chunk & 1);
         final col = (chunk >> 1) & 0xf;
-        sOut = (sOut << 4) | _sbox[i][row * 16 + col];
+        sOut = (sOut << 4) | BigInt.from(_sbox[i][row * 16 + col]);
       }
       final f = _permute(sOut, _p, 32);
       final next = l ^ f;
@@ -691,7 +695,7 @@ class WebStreamFallback {
       r = next;
     }
     final out = _permute((r << 32) | l, _fp, 64);
-    return [for (var i = 7; i >= 0; i--) (out >> (8 * i)) & 0xff];
+    return [for (var i = 7; i >= 0; i--) ((out >> (8 * i)) & BigInt.from(0xff)).toInt()];
   }
 
   static String _norm(String s) {
