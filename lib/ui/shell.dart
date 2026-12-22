@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/models.dart';
+import '../core/update_check.dart';
 import '../services.dart';
 import 'logo.dart';
 import 'links.dart';
@@ -70,6 +71,8 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     super.initState();
     current = this;
     Services.i.player.notice.addListener(_showNotice);
+    UpdateCheck.start();
+    UpdateCheck.ready.addListener(_showUpdatePill);
     openItemFromRoot = (context, item) => WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = navKeys[index].currentContext;
       if (ctx != null) openItem(ctx, item);
@@ -139,6 +142,34 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
     );
   }
 
+  /// Naya version live hai: refresh pill dikhao, gaana bajte reload nahi.
+  void _showUpdatePill() {
+    if (!mounted || !UpdateCheck.ready.value) return;
+    final m = ScaffoldMessenger.maybeOf(context);
+    m?.hideCurrentSnackBar();
+    m?.showSnackBar(
+      SnackBar(
+        key: const ValueKey('update-ready'),
+        content: GlassToast(
+          'Byte ka naya version aa gaya hai',
+          action: 'Refresh',
+          onAction: () {
+            if (Services.i.player.playing) {
+              toast(context, 'Gaana rukne par refresh kar lena');
+              return;
+            }
+            UpdateCheck.refresh();
+          },
+        ),
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        padding: EdgeInsets.zero,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 12),
+      ),
+    );
+  }
+
   void _showNotice() {
     final n = Services.i.player.notice.value;
     if (n == null || !mounted) return;
@@ -151,6 +182,7 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
   void dispose() {
     _notifTaps?.cancel();
     Services.i.player.notice.removeListener(_showNotice);
+    UpdateCheck.ready.removeListener(_showUpdatePill);
     Services.i.sync.remoteNow.removeListener(_offerContinue);
     if (current == this) current = null;
     Services.i.player.current.removeListener(_updateBar);
