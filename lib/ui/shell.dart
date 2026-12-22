@@ -155,7 +155,7 @@ class ShellState extends State<Shell> with SingleTickerProviderStateMixin {
           action: 'Refresh',
           onAction: () {
             if (Services.i.player.playing) {
-              toast(context, 'Gaana rukne par refresh kar lena');
+              toast(context, 'Song rukne par refresh kar lena');
               return;
             }
             UpdateCheck.refresh();
