@@ -1018,7 +1018,10 @@ class _SyncedLyricsViewState extends State<SyncedLyricsView> with SingleTickerPr
   }
 
   Widget _list(BuildContext context, List<LyricLine> lines, {required TextStyle style, required bool fill, required LyricsClock? rc, required bool columns}) {
-    final cacheKey = Object.hash(style, fill, rc, columns, widget.color, lines.length);
+    // The line texts are part of the key: translate/romanize swaps the
+    // texts (same count), and a cache keyed only on count kept showing
+    // the old lines (2.0.28 CI catch).
+    final cacheKey = Object.hash(style, fill, rc, columns, widget.color, Object.hashAll(lines.map((l) => Object.hash(l.startMs, l.text))));
     if (cacheKey != _lineCacheKey) {
       _lineCacheKey = cacheKey;
       _lineCache.clear();

@@ -388,7 +388,9 @@ void main() {
       });
       final s = await StreamResolver(InnerTube(net), retryPause: Duration.zero).resolve('abc12345678', AudioQuality.high, probe: false);
       expect(s.client, playerClients.first.name);
-      expect(playerCalls, 2);
+      // 1 hiccup + 1 retry on the first client, then the 2.0.28
+      // highest-quality sweep asks the other 4 clients in parallel
+      expect(playerCalls, 2 + playerClients.length - 1);
     });
 
     test('an Opus stream cached for Android is not handed to the iPhone player', () async {

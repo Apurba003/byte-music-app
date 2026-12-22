@@ -185,8 +185,9 @@ void main() {
       expect(pickAudioStream(_player([...pool, _fmt(141, 'audio/mp4; codecs="mp4a.40.2"', 256000)]), AudioQuality.high, preferMp4: true)!.itag, 141);
       // data saver: the smallest
       expect(pickAudioStream(_player(pool), AudioQuality.low)!.itag, 249);
-      // an odd stream with a higher bitrate doesn't beat Opus 160
-      expect(bestAudioFormat([_fmt(251, 'audio/webm; codecs="opus"', 140000), _fmt(600, 'audio/webm; codecs="opus"', 170000)])['itag'], 251);
+      // 2.0.28 highest quality: a real higher-bitrate stream wins,
+      // whatever its itag (Apu: sabse high quality)
+      expect(bestAudioFormat([_fmt(251, 'audio/webm; codecs="opus"', 140000), _fmt(600, 'audio/webm; codecs="opus"', 170000)])['itag'], 600);
     });
 
     test('Wi-Fi, mobile data and downloads all default to Best', () async {
@@ -214,7 +215,7 @@ void main() {
       await box.delete('qMobile');
     });
 
-    test('backup client had only a low stream: the main client is tried again for Best', () async {
+    test('backup client had only a low stream: the other clients are swept for Best (2.0.28 highest quality)', () async {
       final low = _player([_fmt(139, 'audio/mp4; codecs="mp4a.40.5"', 48000)]);
       final high = _player([_fmt(251, 'audio/webm; codecs="opus"', 160000), _fmt(140, 'audio/mp4; codecs="mp4a.40.2"', 130000)]);
       final yt = _ClientsYt(sv.net, {
@@ -224,7 +225,17 @@ void main() {
       final r = StreamResolver(yt, retryPause: Duration.zero);
       final s = await r.resolve('ABCDEFGHIJK', AudioQuality.high, probe: false);
       expect(s.itag, 251);
-      expect(yt.calls, [playerClients[0].name, playerClients[0].name, playerClients[1].name, playerClients[0].name]);
+      // main blips twice, backup answers low, then every other client is
+      // asked in order (main first: it now answers high) hunting >160k
+      expect(yt.calls, [
+        playerClients[0].name,
+        playerClients[0].name,
+        playerClients[1].name,
+        playerClients[0].name,
+        playerClients[2].name,
+        playerClients[3].name,
+        playerClients[4].name,
+      ]);
     });
 
     test('main client still down: the low stream plays rather than nothing', () async {

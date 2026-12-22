@@ -145,16 +145,22 @@ class StreamResolver {
           // on the stream already in hand).
           if (q == AudioQuality.high && s.bitrate < 200000) {
             var best = s;
-            final deadline = DateTime.now().add(const Duration(seconds: 6));
-            for (final other in order.where((c) => c != client && !avoid.contains(c.name))) {
-              if (best.bitrate >= 256000 || DateTime.now().isAfter(deadline)) break;
-              try {
-                final p2 = await yt.player(videoId, clients: [other]).timeout(const Duration(seconds: 4));
-                final s2 = pickAudioStream(p2, q, preferMp4: preferMp4);
-                if (s2 != null && s2.bitrate > best.bitrate && (!probe || await _servesWholeFile(s2) == true)) {
-                  best = s2;
-                }
-              } catch (_) {}
+            // Ask the other clients in parallel, not one by one: most
+            // songs top out at 160, so a sequential sweep would delay
+            // every song start hunting for a 256 that may not exist.
+            final others = order.where((c) => c != client && !avoid.contains(c.name)).toList();
+            final found = await Future.wait(
+              others.map((other) async {
+                try {
+                  final p2 = await yt.player(videoId, clients: [other]).timeout(const Duration(seconds: 4));
+                  final s2 = pickAudioStream(p2, q, preferMp4: preferMp4);
+                  if (s2 != null && s2.bitrate > s.bitrate && (!probe || await _servesWholeFile(s2) == true)) return s2;
+                } catch (_) {}
+                return null;
+              }),
+            ).timeout(const Duration(seconds: 5), onTimeout: () => const <AudioStream?>[]);
+            for (final s2 in found) {
+              if (s2 != null && s2.bitrate > best.bitrate) best = s2;
             }
             _cache[videoId] = (q, preferMp4, best);
             if (_cache.length > 200) _cache.remove(_cache.keys.first);
