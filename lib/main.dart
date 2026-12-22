@@ -131,14 +131,19 @@ Future<void> main() async {
     NoWebViewPlatform.install(); // sign-in pages need the app; say so instead of crashing
     unawaited(WebProxy.net.ping());
     ByteAudioHandler.webPlayUrl = (id, q) => WebProxy.playUrl(id, low: q == AudioQuality.low);
-    final webFallback = WebStreamFallback();
-    ByteAudioHandler.webFallbackUrl = webFallback.urlFor;
-    ByteAudioHandler.webPrefetch = webFallback.prefetch;
-    ByteAudioHandler.webInvalidate = webFallback.invalidate;
-    ByteAudioHandler.webMatchId = webFallback.matchIdFor;
-    webFallback.warmUp(); // catalogue connection ready before first tap
-    Downloads.webUrlFor = webFallback.urlFor; // web Download all
   }
+  // Catalogue fallback on EVERY platform (2.0.31): web plays from it
+  // first, Android/Windows fall to it when YouTube resolution/stream
+  // fails. Web goes through the Byte server (official catalogue API
+  // has no CORS); native calls it directly.
+  final webFallback =
+      WebStreamFallback(proxyEndpoint: kIsWeb ? WebProxy.endpoint : null);
+  ByteAudioHandler.webFallbackUrl = webFallback.urlFor;
+  ByteAudioHandler.webPrefetch = webFallback.prefetch;
+  ByteAudioHandler.webInvalidate = webFallback.invalidate;
+  ByteAudioHandler.webMatchId = webFallback.matchIdFor;
+  webFallback.warmUp(); // catalogue connection ready before first tap
+  Downloads.webUrlFor = webFallback.urlFor; // Download all fallback
   final yt = InnerTube(net, gl: settings.contentRegion, hl: settings.language);
   final resolver = StreamResolver(yt);
   final equalizer = ByteEqualizer(settings);
