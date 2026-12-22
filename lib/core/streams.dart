@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'innertube.dart';
 import 'innertube_parse.dart';
 
@@ -45,7 +47,11 @@ AudioStream? pickAudioStream(Map<String, dynamic> player, AudioQuality q, {bool 
   var pool = fmts;
   if (preferMp4) {
     final mp4 = fmts.where((f) => (f['mimeType'] as String).startsWith('audio/mp4')).toList();
-    if (mp4.isNotEmpty) pool = mp4;
+    // 2.0.29: no MP4 on this client = no stream from this client.
+    // Handing iOS an Opus link (old fallback) only gives a song that
+    // sits at 0:00 forever; the next client may have a real MP4.
+    if (mp4.isEmpty) return null;
+    pool = mp4;
   }
   // drop DRC / dubbed duplicates when an original exists
   final originals = pool.where((f) => f['isDrc'] != true && !(f['audioTrack'] is Map && (f['audioTrack'] as Map)['audioIsDefault'] == false)).toList();
@@ -104,6 +110,15 @@ class StreamResolver {
   final InnerTube yt;
   final Map<String, (AudioQuality, bool, AudioStream)> _cache = {};
   final Duration retryPause;
+
+  /// One client that never answers must not hold the song hostage
+  /// (2.0.29: pehla source hang = gaana 0:00 par atka). Tests shorten.
+  Duration clientTimeout = const Duration(seconds: 6);
+
+  /// Cap on the highest-quality sweep across clients. Whatever better
+  /// stream arrived inside the cap is kept; the sweep never blocks
+  /// play past it. Tests shorten.
+  Duration sweepTimeout = const Duration(seconds: 4);
   StreamResolver(this.yt, {this.retryPause = const Duration(milliseconds: 300)});
 
   /// Resolves a playable audio stream. Each candidate client's stream is
@@ -115,7 +130,14 @@ class StreamResolver {
   Future<AudioStream> resolve(String videoId, AudioQuality q, {bool preferMp4 = false, bool probe = true, Set<String> avoid = const {}}) async {
     final c = _cache[videoId];
     // (an Opus stream cached for Android must not be handed to an iPhone player)
-    if (avoid.isEmpty && c != null && c.$1 == q && (c.$2 == preferMp4 || c.$3.isMp4) && !c.$3.expired) return c.$3;
+    // A cached low fallback (itag 139, 50 kbps) is never served again
+    // for a Best request: re-resolve, another client may answer now.
+    if (avoid.isEmpty &&
+        c != null &&
+        c.$1 == q &&
+        (c.$2 == preferMp4 || c.$3.isMp4) &&
+        !c.$3.expired &&
+        !(q == AudioQuality.high && c.$3.bitrate < lowBitrate)) return c.$3;
     Object? lastError;
     final order = [...playerClients.where((c) => !avoid.contains(c.name)), ...playerClients.where((c) => avoid.contains(c.name))];
     for (final client in order) {
@@ -123,7 +145,7 @@ class StreamResolver {
       // client whose streams stop after 1 MB: each client gets a second try.
       for (var attempt = 0; attempt < 2; attempt++) {
         try {
-          final p = await yt.player(videoId, clients: [client]);
+          final p = await yt.player(videoId, clients: [client]).timeout(clientTimeout);
           final s = pickAudioStream(p, q, preferMp4: preferMp4);
           if (s == null) break;
           if (probe) {
@@ -132,11 +154,11 @@ class StreamResolver {
               lastError = StateError('stream from ${client.name} stops after the first part');
               break;
             }
-            if (whole == null) {
-              lastError = StateError('could not check the stream from ${client.name}');
-              await Future<void>.delayed(retryPause);
-              continue;
-            }
+            // whole == null ("couldn't tell", e.g. range requests
+            // answered oddly through the web proxy) must not veto
+            // the stream: retrying every client the same way ended
+            // with no song at all (2.0.29). Only a proven cut-off
+            // (false, above) rejects; load recovery covers the rest.
           }
           // 2.0.28 highest quality: the first client answering used to
           // win even at 128-160 kbps while another client had 256.
@@ -148,22 +170,40 @@ class StreamResolver {
             // Ask the other clients in parallel, not one by one: most
             // songs top out at 160, so a sequential sweep would delay
             // every song start hunting for a 256 that may not exist.
+            // 2.0.29: collect answers as they land and keep whatever
+            // arrived by the deadline — the old Future.wait timeout
+            // threw away a good itag 140 because one other client
+            // hung, leaving iPhone with the 50 kbps itag 139. And a
+            // probe that merely "couldn't tell" (null, e.g. the web
+            // proxy answering range requests oddly) no longer vetoes
+            // a clearly better stream; only a proven cut-off does.
             final others = order.where((c) => c != client && !avoid.contains(c.name)).toList();
-            final found = await Future.wait(
-              others.map((other) async {
+            var pending = others.length;
+            final done = Completer<void>();
+            for (final other in others) {
+              () async {
                 try {
-                  final p2 = await yt.player(videoId, clients: [other]).timeout(const Duration(seconds: 4));
+                  final p2 = await yt.player(videoId, clients: [other]).timeout(clientTimeout);
                   final s2 = pickAudioStream(p2, q, preferMp4: preferMp4);
-                  if (s2 != null && s2.bitrate > s.bitrate && (!probe || await _servesWholeFile(s2) == true)) return s2;
+                  if (s2 != null &&
+                      s2.bitrate > best.bitrate &&
+                      (!probe || await _servesWholeFile(s2) != false) &&
+                      s2.bitrate > best.bitrate) {
+                    best = s2;
+                  }
                 } catch (_) {}
-                return null;
-              }),
-            ).timeout(const Duration(seconds: 5), onTimeout: () => const <AudioStream?>[]);
-            for (final s2 in found) {
-              if (s2 != null && s2.bitrate > best.bitrate) best = s2;
+                if (--pending == 0 && !done.isCompleted) done.complete();
+              }();
             }
-            _cache[videoId] = (q, preferMp4, best);
-            if (_cache.length > 200) _cache.remove(_cache.keys.first);
+            if (pending > 0) {
+              await done.future.timeout(sweepTimeout, onTimeout: () {});
+            }
+            // The 50 kbps last resort is played, never cached: the
+            // next tap/retry re-resolves instead of replaying it.
+            if (best.bitrate >= lowBitrate) {
+              _cache[videoId] = (q, preferMp4, best);
+              if (_cache.length > 200) _cache.remove(_cache.keys.first);
+            }
             return best;
           }
           _cache[videoId] = (q, preferMp4, s);
@@ -183,14 +223,23 @@ class StreamResolver {
   /// and the tail — a tail-only probe passed streams that died mid-song.
   Future<bool?> _servesWholeFile(AudioStream s) async {
     final len = s.contentLength;
-    if (len == null || len < 1500000) return true;
-    final spots = <int>{1 << 20, len ~/ 2, len - 2048}.where((o) => o > 0 && o < len - 1024).toList()..sort();
+    if (len == null) return true;
+    // 2.0.29: small files used to skip the probe entirely — the dead
+    // 1.2 MB itag 139 link passed unchecked and sat at 0:00. Probe
+    // the tail at least; a refused tail means the link is dead.
+    final spots = (len < 1500000
+            ? <int>{len - 2048}
+            : <int>{1 << 20, len ~/ 2, len - 2048})
+        .where((o) => o > 0 && o < len - 1024)
+        .toList()
+      ..sort();
+    if (spots.isEmpty) return true;
     for (final start in spots) {
       try {
         final r = await yt.net.get(
           Uri.parse('${s.url}&range=$start-${start + 2047}'),
           headers: s.userAgent == null ? const {} : {'User-Agent': s.userAgent!},
-          timeout: const Duration(seconds: 12),
+          timeout: const Duration(seconds: 5),
         );
         if (r.status == 403 || r.status == 404 || r.status == 410) return false;
         if (r.status != 200 && r.status != 206) return null;
