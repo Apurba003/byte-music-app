@@ -79,15 +79,20 @@ AudioStream? pickAudioStream(Map<String, dynamic> player, AudioQuality q, {bool 
   );
 }
 
-/// Best audio: the highest-quality audio-only stream. Opus 256 (774), then
-/// Opus 160 (251), then AAC 256 (141), AAC 128 (140); anything else by bitrate.
+/// Best audio: the highest-quality audio-only stream the source offers
+/// (2.0.28, Apu: sabse high quality). Ranked by bitrate with a small Opus
+/// bonus (Opus sounds better than AAC at the same bitrate, so Opus 160
+/// beats AAC 160, but a real 256/320 stream always wins over 160).
 Map bestAudioFormat(List<Map> pool) {
-  const rank = {774: 5, 251: 4, 141: 3, 140: 2};
+  double score(Map f) {
+    final b = (f['bitrate'] as num? ?? 0).toDouble();
+    final opus = (f['mimeType'] as String? ?? '').contains('opus');
+    return b * (opus ? 1.15 : 1.0);
+  }
+
   Map best = pool.first;
   for (final f in pool) {
-    final rf = rank[(f['itag'] as num?)?.toInt()] ?? 0, rb = rank[(best['itag'] as num?)?.toInt()] ?? 0;
-    final bf = (f['bitrate'] as num? ?? 0), bb = (best['bitrate'] as num? ?? 0);
-    if (rf > rb || (rf == rb && bf > bb)) best = f;
+    if (score(f) > score(best)) best = f;
   }
   return best;
 }
@@ -112,7 +117,6 @@ class StreamResolver {
     // (an Opus stream cached for Android must not be handed to an iPhone player)
     if (avoid.isEmpty && c != null && c.$1 == q && (c.$2 == preferMp4 || c.$3.isMp4) && !c.$3.expired) return c.$3;
     Object? lastError;
-    AudioStream? fallback;
     final order = [...playerClients.where((c) => !avoid.contains(c.name)), ...playerClients.where((c) => avoid.contains(c.name))];
     for (final client in order) {
       // A network hiccup on the good client must not push playback onto a
@@ -134,15 +138,27 @@ class StreamResolver {
               continue;
             }
           }
-          // A backup client that only had a low stream: try the main client
-          // once more for the high one before settling for it.
-          if (q == AudioQuality.high && s.bitrate < lowBitrate && client != order.first && fallback == null) {
-            fallback = s;
-            final again = await _tryClient(videoId, order.first, q, preferMp4, probe);
-            if (again != null && again.bitrate > s.bitrate) {
-              _cache[videoId] = (q, preferMp4, again);
-              return again;
+          // 2.0.28 highest quality: the first client answering used to
+          // win even at 128-160 kbps while another client had 256.
+          // Below 200 kbps, quickly ask the other clients and keep the
+          // best (deadline-capped so a slow network still starts fast
+          // on the stream already in hand).
+          if (q == AudioQuality.high && s.bitrate < 200000) {
+            var best = s;
+            final deadline = DateTime.now().add(const Duration(seconds: 6));
+            for (final other in order.where((c) => c != client && !avoid.contains(c.name))) {
+              if (best.bitrate >= 256000 || DateTime.now().isAfter(deadline)) break;
+              try {
+                final p2 = await yt.player(videoId, clients: [other]).timeout(const Duration(seconds: 4));
+                final s2 = pickAudioStream(p2, q, preferMp4: preferMp4);
+                if (s2 != null && s2.bitrate > best.bitrate && (!probe || await _servesWholeFile(s2) == true)) {
+                  best = s2;
+                }
+              } catch (_) {}
             }
+            _cache[videoId] = (q, preferMp4, best);
+            if (_cache.length > 200) _cache.remove(_cache.keys.first);
+            return best;
           }
           _cache[videoId] = (q, preferMp4, s);
           if (_cache.length > 200) _cache.remove(_cache.keys.first);
@@ -154,19 +170,6 @@ class StreamResolver {
       }
     }
     throw lastError ?? StateError('No audio stream for $videoId');
-  }
-
-  Future<AudioStream?> _tryClient(String videoId, ClientSpec client, AudioQuality q, bool preferMp4, bool probe) async {
-    try {
-      await Future<void>.delayed(retryPause);
-      final p = await yt.player(videoId, clients: [client]);
-      final s = pickAudioStream(p, q, preferMp4: preferMp4);
-      if (s == null) return null;
-      if (probe && await _servesWholeFile(s) != true) return null;
-      return s;
-    } catch (_) {
-      return null;
-    }
   }
 
   /// true = plays to the end, false = cut off partway, null = couldn't tell.
