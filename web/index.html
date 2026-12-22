@@ -84,6 +84,19 @@
     (function () {
       var create = document.createElement.bind(document);
       document.createElement = function (tag) {
+        if (String(tag).toLowerCase() === 'audio' && window.__byteRetiredAudio) {
+          // Reuse the iOS-unlocked element the wedged deck retired:
+          // a brand-new element's play() is refused on the lock
+          // screen, this one iOS already trusts (2.0.30).
+          var reused = window.__byteRetiredAudio;
+          window.__byteRetiredAudio = null;
+          try {
+            reused.pause();
+            reused.removeAttribute('src');
+            reused.load();
+          } catch (e) {}
+          return reused;
+        }
         var el = create.apply(null, arguments);
         if (String(tag).toLowerCase() === 'audio') {
           try {
@@ -220,6 +233,7 @@
             var isCurrent = expectedSrc
               ? sameSrc(el.currentSrc, expectedSrc)
               : el === activeAudio();
+            if (ev === 'playing') el.__byteUnlocked = true;
             if (isCurrent) {
               setState((!el.paused && !el.ended) ? 'playing' : 'paused');
             }
@@ -250,6 +264,19 @@
         // Pause EVERY element right now, synchronously. Dart's async
         // pause landed after the UI switch on iPhone, so the previous
         // song kept sounding under the next thumbnail/lyrics (2.0.23).
+        retireAudioElement: function () {
+          var el = activeAudio();
+          if (!el) {
+            var els = document.querySelectorAll('audio');
+            for (var i = 0; i < els.length; i++) {
+              if (els[i].__byteUnlocked) { el = els[i]; break; }
+            }
+          }
+          if (el) {
+            try { el.pause(); } catch (e) {}
+            window.__byteRetiredAudio = el;
+          }
+        },
         silenceAll: function () {
           var els = document.querySelectorAll('audio');
           for (var i = 0; i < els.length; i++) {
