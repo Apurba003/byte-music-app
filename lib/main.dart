@@ -226,6 +226,9 @@ Future<void> main() async {
   // 1.4.5: each deck's player session is followed (a song can start on a new
   // one), so every song, deck and hand-off gets the same sound.
   labEngine.watch([for (final p in handler.decks) p.androidAudioSessionIdStream]);
+  // Recovery fresh deck (2.0.30): Audio Lab effects uspar bhi lagein.
+  handler.onFreshDeck =
+      (fresh) => labEngine.watch([fresh.androidAudioSessionIdStream]);
   IosSoundBackend.restoreClassic = () => unawaited(equalizer.apply());
   unawaited(labEngine.start());
   // 1.4.5.2: desktop smoothness check (CI only, BYTE_PERFTEST=1)
