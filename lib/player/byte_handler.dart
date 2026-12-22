@@ -202,6 +202,48 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   late AudioPlayer _cur;
   late AudioPlayer _idle;
+
+  /// Builds a fresh deck (same wiring as the constructor's decks).
+  late final AudioPlayer Function() _makePlayer;
+
+  void _wireDeck(AudioPlayer p) {
+    _subs.add(
+      p.playbackEventStream.listen((e) {
+        // Raw platform position: just_audio's `position`/`playing`
+        // interpolate from intent, so a silently dropped play() still
+        // "advances" — the event's own updatePosition is the truth
+        // (thumbnail showed, timestamp ran, no sound: 2.0.13).
+        _eventPosMs[p] = e.updatePosition.inMilliseconds;
+        _eventAtMs[p] = DateTime.now().millisecondsSinceEpoch;
+        _broadcast(p);
+      }, onError: (Object e, StackTrace st) => _onPlayerError(p, e)),
+    );
+    // just_audio 0.10 reports a stream that breaks mid-song here (not as a
+    // stream error), so this is what catches a dropped connection.
+    _subs.add(p.errorStream.listen((e) => _onPlayerError(p, e)));
+    _subs.add(p.playerStateStream.listen((s) => _onPlayerState(p, s)));
+  }
+
+  /// A load that timed out leaves the player/element wedged: every
+  /// later setAudioSource queues behind the hung load and recovery
+  /// never sounds (Apu 2.0.28: gaana 0:00 par atka). Abandon that
+  /// deck and continue on a fresh one; the old deck's events are
+  /// ignored by the p != _cur guards.
+  void _replaceCurDeck() {
+    final old = _cur;
+    final fresh = _makePlayer();
+    _wireDeck(fresh);
+    _cur = fresh;
+    if (identical(_idle, old)) _idle = fresh;
+    _deckFile.remove(old);
+    _deckReady = false;
+    unawaited(
+      old
+          .dispose()
+          .timeout(const Duration(seconds: 2), onTimeout: () {})
+          .then((_) {}, onError: (_) {}),
+    );
+  }
   final List<StreamSubscription> _subs = [];
   Timer? _tick;
   Item? _preparedOnIdle;
@@ -385,27 +427,14 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           if (deckEq != null) _deckEq[p] = deckEq;
           return p;
         };
+    _makePlayer = make;
     _cur = make();
     // 2.0.22 web: ONE player = ONE <audio> element. The second deck
     // (prepared/crossfade) kept replaying the first song on iPhone
     // despite every guard; web now has no second deck to swap to.
     _idle = kIsWeb ? _cur : make();
-    for (final p in { _cur, _idle }) {
-      _subs.add(
-        p.playbackEventStream.listen((e) {
-          // Raw platform position: just_audio's `position`/`playing`
-          // interpolate from intent, so a silently dropped play() still
-          // "advances" — the event's own updatePosition is the truth
-          // (thumbnail showed, timestamp ran, no sound: 2.0.13).
-          _eventPosMs[p] = e.updatePosition.inMilliseconds;
-          _eventAtMs[p] = DateTime.now().millisecondsSinceEpoch;
-          _broadcast(p);
-        }, onError: (Object e, StackTrace st) => _onPlayerError(p, e)),
-      );
-      // just_audio 0.10 reports a stream that breaks mid-song here (not as a
-      // stream error), so this is what catches a dropped connection.
-      _subs.add(p.errorStream.listen((e) => _onPlayerError(p, e)));
-      _subs.add(p.playerStateStream.listen((s) => _onPlayerState(p, s)));
+    for (final p in {_cur, _idle}) {
+      _wireDeck(p);
     }
     _tick = Timer.periodic(const Duration(milliseconds: 250), (_) => _onTick());
     if (kIsWeb) {
@@ -998,7 +1027,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     await c.onConnectivityChanged.firstWhere(on);
   };
 
-  bool get _needsMp4 => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  // iPhone Safari (web) needs MP4 just like the iOS app: no Opus there.
+  // Excluding web handed the resolver an Opus-or-lowest choice on the
+  // very phone Apu plays on (2.0.29, itag 139 at 0:00).
+  bool get _needsMp4 => defaultTargetPlatform == TargetPlatform.iOS;
 
   /// Web build: the address a song's audio streams from (see lib/web/).
   static Uri Function(String videoId, AudioQuality q)? webPlayUrl;
@@ -1372,6 +1404,44 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       initialPosition: initialPosition,
       preload: preload,
     );
+  }
+
+  /// _load with the load deadline: on timeout the wedged deck is
+  /// replaced before the error reaches recovery, so the retry loads
+  /// on a fresh player/element instead of queueing behind the hang.
+  Future<void> _loadTimed(
+    AudioPlayer p,
+    AudioSource src, {
+    Duration? initialPosition,
+  }) async {
+    // Manual race, not Future.timeout: a wedged platform load can
+    // keep its future in a zone where timeout never fires (seen in
+    // the hang test: 400ms deadline, 8s, nothing). A plain Timer
+    // always fires.
+    final done = Completer<void>();
+    final timer = Timer(loadTimeout, () {
+      if (!done.isCompleted) {
+        done.completeError(TimeoutException('load timed out', loadTimeout));
+      }
+    });
+    unawaited(
+      _load(p, src, initialPosition: initialPosition).then(
+        (_) {
+          if (!done.isCompleted) done.complete();
+        },
+        onError: (Object e, StackTrace st) {
+          if (!done.isCompleted) done.completeError(e, st);
+        },
+      ),
+    );
+    try {
+      await done.future;
+    } on TimeoutException {
+      if (identical(p, _cur)) _replaceCurDeck();
+      rethrow;
+    } finally {
+      timer.cancel();
+    }
   }
 
   // ── ducking (the DJ talking over the music) ───────────────────────────
@@ -2293,7 +2363,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       final src = await _sourceFor(it);
       if (token != _loadToken) return; // user moved on meanwhile
       if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
-      await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
+      await _loadTimed(_cur, src, initialPosition: startAt);
       if (token != _loadToken) return;
       // Verify the element really switched streams. If currentSrc is
       // still the previous song, reload once; still wrong = load error
@@ -2305,8 +2375,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // wrong = load error (fresh-link retry), old song silent.
         if (webLockMode) webSilenceAll();
         await _cur.pause();
-        await _load(_cur, src, initialPosition: startAt)
-            .timeout(loadTimeout);
+        await _loadTimed(_cur, src, initialPosition: startAt);
         if (token != _loadToken) return;
         await _verifyWebSrcSwitched();
       }
@@ -2429,17 +2498,21 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           // midway on Android must keep trying, not give up after 3).
           final src = await _sourceFor(
             it,
-            avoid: _attempts > 1 ? {..._failedClients} : const {},
-            qualityOverride: _attempts >= 4
+            // The client that just failed goes last from the FIRST
+            // retry: re-asking it first re-picked the same dead
+            // 50 kbps link (2.0.29). Quality steps down only to
+            // normal on MP4 phones — "low" there IS itag 139.
+            avoid: {..._failedClients},
+            qualityOverride: _attempts >= 4 && !_needsMp4
                 ? AudioQuality.low
-                : (_attempts >= 2 ? AudioQuality.normal : null),
+                : (_attempts >= 3 ? AudioQuality.normal : null),
           );
           if (token != _loadToken) return;
           if (!identical(_idle, _cur)) await _idle.stop();
           if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
           if (webLockMode) webSilenceAll();
           await _cur.pause();
-          await _load(_cur, src, initialPosition: startAt).timeout(loadTimeout);
+          await _loadTimed(_cur, src, initialPosition: startAt);
           await _verifyWebSrcSwitched();
           if (token != _loadToken) return;
           _deckToken = token;
@@ -2701,7 +2774,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   DateTime? _watchPosAt;
 
   /// A link that doesn't start within this long is treated as broken.
-  Duration loadTimeout = const Duration(seconds: kIsWeb ? 15 : 25);
+  // A load that has not started in 10s on web is a dead link, not a
+  // slow one: fail into recovery (next client) instead of spinning.
+  Duration loadTimeout = const Duration(seconds: kIsWeb ? 10 : 25);
 
   /// How long the player may sit buffering mid-song before Byte fetches a fresh link.
   Duration stallTimeout = const Duration(seconds: 8);
