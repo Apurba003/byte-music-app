@@ -372,10 +372,10 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             // song dry midway (2.0).
             audioLoadConfiguration: const AudioLoadConfiguration(
               androidLoadControl: AndroidLoadControl(
-                minBufferDuration: Duration(seconds: 30),
+                minBufferDuration: Duration(seconds: 60),
                 maxBufferDuration: Duration(minutes: 3),
                 bufferForPlaybackDuration: Duration(milliseconds: 1500),
-                bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
+                bufferForPlaybackAfterRebufferDuration: Duration(seconds: 4),
               ),
             ),
             audioPipeline: deckEq != null
@@ -470,6 +470,16 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             (loading.value &&
                 !_loadHeld &&
                 !(_gapToken == _loadToken && _gapHeld)));
+
+  /// 2.0.28 stutter: a streamed (not local/downloaded) song is playing,
+  /// so background fetches must yield bandwidth to it.
+  bool get streamingNow {
+    final it = current.value;
+    return remote == null && playing && it != null && !it.isLocal && !library.isDownloaded(it.id);
+  }
+
+  bool get bufferingNow =>
+      _cur.processingState == ProcessingState.buffering || _cur.processingState == ProcessingState.loading;
 
   /// Is sound actually coming out (false during the pause between songs)?
   /// Listen together follows this, so guests start with the host.

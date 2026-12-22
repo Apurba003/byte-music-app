@@ -33,7 +33,7 @@ class ChunkedHttpSource extends StreamAudioSource {
     required this.length,
     required this.mime,
     this.userAgent,
-    this.chunk = 1 << 20,
+    this.chunk = 2 << 20, // 2.0.28: fewer piece requests, more slack per piece
     this.tries = 5,
     HttpClient Function()? client,
     super.tag,
