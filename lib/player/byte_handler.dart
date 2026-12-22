@@ -1156,6 +1156,62 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       settings.normalizeVolume &&
       !(settings.normalizeOffOnSpeaker && onPhoneSpeaker());
 
+  /// Catalogue (JioSaavn) direct link as a source, or null. Shared by
+  /// web (first try), Android and Windows (when YouTube resolution or
+  /// its stream fails) — ek service dead toh dusri baje, sab platform
+  /// (2.0.31). The link was already range-probed alive by the
+  /// catalogue resolver; a load failure still alternates services in
+  /// recovery via the 'Web' client name in [avoid].
+  Future<AudioSource?> _catalogueSource(Item it, AudioQuality q) async {
+    if (webFallbackUrl == null) return null;
+    _gains[it.id] =
+        _normalizeNow ? (_webGainCache[it.id] ?? _unknownGain) : 1.0;
+    kickLoudness(it);
+    try {
+      var direct =
+          await webFallbackUrl!.call(it, q).timeout(const Duration(seconds: 8));
+      // A link already known to belong to a DIFFERENT song = wrong
+      // catalogue match (just_audio_web does not even reload an
+      // element whose src is unchanged, so it simply replays that
+      // song from the start). Drop it and search once more; if the
+      // fresh search still lands on another song's link, fall through
+      // to the next service rather than replaying the wrong song
+      // under this title.
+      if (direct != null && _webDirectIsWrong(direct, it.id)) {
+        await webInvalidate?.call(it.id);
+        direct = await webFallbackUrl!
+            .call(it, q)
+            .timeout(const Duration(seconds: 8));
+        if (direct != null && _webDirectIsWrong(direct, it.id)) {
+          await webInvalidate?.call(it.id);
+          direct = null;
+        }
+      }
+      if (direct == null) return null;
+      _noteWebUrl(direct, it.id);
+      _noteStream(
+        it,
+        AudioStream(
+          itag: 0,
+          url: direct.toString(),
+          mime: 'audio/mp4; codecs="mp4a.40.2"',
+          bitrate: switch (q) {
+            AudioQuality.low => 96000,
+            AudioQuality.normal => 160000,
+            AudioQuality.high => 320000,
+          },
+          durationMs:
+              it.durationSec == null ? null : it.durationSec! * 1000,
+          expiresAt: DateTime.now().add(const Duration(days: 3)),
+          client: 'Web',
+        ),
+      );
+      return AudioSource.uri(direct);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<AudioSource> _sourceFor(
     Item it, {
     Set<String> avoid = const {},
@@ -1203,79 +1259,55 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if ((kIsWeb || webLockMode) && webPlayUrl != null) {
       // No connectivity round-trip on web; the catalogue race is the wait.
       final q = qualityOverride ?? settings.wifiQuality;
-      // Web sound-level sync (2.0.14): the catalogue link carries no
-      // loudness figure, so gain used to stay 1.0 on web while Android
-      // normalized — quiet songs stayed quiet, loud ones blasted. Start
-      // at the cached/reference gain and fetch the track's loudness in
-      // the background (never blocking the tap); when it lands, the
-      // playing deck's volume is corrected in place.
-      _gains[it.id] = _normalizeNow
-          ? (_webGainCache[it.id] ?? _unknownGain)
-          : 1.0;
-      kickLoudness(it);
-      try {
-        var direct = await webFallbackUrl
-            ?.call(it, q)
-            .timeout(const Duration(seconds: 8));
-        // A link already known to belong to a DIFFERENT song = wrong
-        // catalogue match (just_audio_web does not even reload an
-        // element whose src is unchanged, so it simply replays that
-        // song from the start). Drop it and search once more; if the
-        // fresh search still lands on another song's link, fall through
-        // to the server address rather than replaying the wrong song
-        // under this title.
-        if (direct != null && _webDirectIsWrong(direct, it.id)) {
-          await webInvalidate?.call(it.id);
-          direct = await webFallbackUrl
-              ?.call(it, q)
-              .timeout(const Duration(seconds: 8));
-          if (direct != null && _webDirectIsWrong(direct, it.id)) {
-            await webInvalidate?.call(it.id);
-            direct = null;
-          }
-        }
-        if (direct != null) {
-          _noteWebUrl(direct, it.id);
-          // Publish stream info like the Android resolver does, or the
-          // player line stays on "Loading stream…" while playing.
+      // Service alternation (2.0.31, Apu Saiyaara): recovery passes
+      // the service that just failed in [avoid] ('Web' = catalogue,
+      // 'Byte web' = server proxy). The retry must go to the OTHER
+      // service — before, avoid was ignored on web, so a dead
+      // catalogue link was retried until "Couldn't play" and the
+      // proxy was never tried (and vice versa).
+      final catalogueFailed = avoid.contains('Web');
+      final proxyFailed = avoid.contains('Byte web');
+      final order = (catalogueFailed && !proxyFailed)
+          ? const ['proxy']
+          : (proxyFailed && !catalogueFailed)
+              ? const ['catalogue']
+              : const ['catalogue', 'proxy'];
+      for (final service in order) {
+        if (service == 'catalogue') {
+          final direct = await _catalogueSource(it, q);
+          if (direct != null) return direct;
+        } else {
+          final id = it.kind == ItemKind.video
+              ? await _officialAudioId(it.id)
+              : it.id;
+          final proxy = webPlayUrl!(id, q);
           _noteStream(
             it,
             AudioStream(
               itag: 0,
-              url: direct.toString(),
+              url: proxy.toString(),
               mime: 'audio/mp4; codecs="mp4a.40.2"',
-              bitrate: switch (q) {
-                AudioQuality.low => 96000,
-                AudioQuality.normal => 160000,
-                AudioQuality.high => 320000,
-              },
-              durationMs: it.durationSec == null
-                  ? null
-                  : it.durationSec! * 1000,
-              expiresAt: DateTime.now().add(const Duration(days: 3)),
-              client: 'Web',
+              bitrate: q == AudioQuality.low ? 96000 : 160000,
+              durationMs:
+                  it.durationSec == null ? null : it.durationSec! * 1000,
+              expiresAt: DateTime.now().add(const Duration(hours: 6)),
+              client: 'Byte web',
             ),
           );
-          return AudioSource.uri(direct);
+          return AudioSource.uri(proxy);
         }
-      } catch (_) {}
-      final id = it.kind == ItemKind.video
-          ? await _officialAudioId(it.id)
-          : it.id;
-      final proxy = webPlayUrl!(id, q);
-      _noteStream(
-        it,
-        AudioStream(
-          itag: 0,
-          url: proxy.toString(),
-          mime: 'audio/mp4; codecs="mp4a.40.2"',
-          bitrate: q == AudioQuality.low ? 96000 : 160000,
-          durationMs: it.durationSec == null ? null : it.durationSec! * 1000,
-          expiresAt: DateTime.now().add(const Duration(hours: 6)),
-          client: 'Byte web',
-        ),
-      );
-      return AudioSource.uri(proxy);
+      }
+      throw StateError('No playable source for ${it.title}');
+    }
+    // Android/Windows service alternation (2.0.31): a YouTube stream
+    // just failed (recovery, avoid non-empty) and the catalogue has
+    // not — try the catalogue before re-asking YouTube clients. And
+    // if YouTube resolution itself throws, the catalogue is the
+    // second service instead of "Couldn't play".
+    if (avoid.isNotEmpty && !avoid.contains('Web')) {
+      final direct = await _catalogueSource(
+          it, qualityOverride ?? settings.wifiQuality);
+      if (direct != null) return direct;
     }
     final AudioStream s;
     try {
@@ -1292,6 +1324,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         avoid: avoid,
       );
     } catch (_) {
+      if (!avoid.contains('Web')) {
+        final direct = await _catalogueSource(
+            it, qualityOverride ?? settings.wifiQuality);
+        if (direct != null) return direct;
+      }
       // Offline or blocked: the downloaded copy still plays.
       if (hasDl) {
         _gains[it.id] ??= _unknownGain;
@@ -2534,7 +2571,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // Web: the cached direct link is what just failed — drop it so
         // this retry searches fresh (and can land on another quality /
         // version) instead of replaying the same dead link 3 times.
-        if (kIsWeb || webLockMode) await webInvalidate?.call(it.id);
+        await webInvalidate?.call(it.id); // catalogue is all-platform now
         try {
           // Fresh link every try, clients that already failed go last,
           // quality steps down as attempts mount (2.0: songs stopping
