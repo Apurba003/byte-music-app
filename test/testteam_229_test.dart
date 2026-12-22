@@ -164,7 +164,8 @@ void main() {
       };
       await p.playItems([song()]);
       await until(() => sounding('good'), 'dusra source bajna chahiye');
-      expect(askedQuality.every((x) => x == AudioQuality.high), isTrue,
+      // 2.0.32: iPhone web 160 se shuru (stutter), 139/low par kabhi nahi.
+      expect(askedQuality.every((x) => x != AudioQuality.low), isTrue,
           reason: 'retry mein quality step-down karke 50kbps wale par nahi girna chahiye: $askedQuality');
     });
 
