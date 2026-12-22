@@ -82,6 +82,7 @@ void main() {
       final d = hang.players.values.last;
       return (posMs: 0, paused: !d.playing, readyState: 4, src: d.uri ?? '');
     };
+    hang.failLoad = (uri) => uri.contains('proxy.example'); // B recovery alternation ke baad catalogue
     ByteAudioHandler.webPlayUrl = (id, quality) => Uri.parse('https://proxy.example/$id');
     ByteAudioHandler.webFallbackUrl = (it, quality) async => Uri.parse(
         it.id == 'a' ? 'https://cdn.example/hang.mp4' : 'https://cdn.example/good.mp4');

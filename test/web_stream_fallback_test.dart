@@ -60,8 +60,9 @@ void main() {
     final url = await fb.urlFor(item, AudioQuality.high);
     sw.stop();
     expect(url.toString(), 'https://aac.saavncdn.com/y_320.mp4');
-    // Sequential would take 3 x 300ms if early queries missed; race ~300ms.
-    expect(sw.elapsedMilliseconds, lessThan(700));
+    // Sequential would take 3 x 300ms if early queries missed; race
+    // ~300ms + 300ms link probe (2.0.31: bajta source verify).
+    expect(sw.elapsedMilliseconds, lessThan(1000));
     final callsAfterFirst = calls;
     final again = await fb.urlFor(item, AudioQuality.high);
     expect(again, url);
@@ -84,8 +85,9 @@ void main() {
     final both = await Future.wait([fb.urlFor(item, AudioQuality.low), fb.urlFor(item, AudioQuality.high)]);
     expect(both[0].toString(), 'https://aac.saavncdn.com/y_96.mp4');
     expect(both[1].toString(), 'https://aac.saavncdn.com/y_320.mp4');
-    // one round = the query variants of a single resolve (≤3), not two rounds
-    expect(calls, lessThanOrEqualTo(3));
+    // one round = query variants of a single resolve (≤3) + 1 link
+    // probe (2.0.31), not two search rounds
+    expect(calls, lessThanOrEqualTo(4));
   });
 
   // 2.0.4 QA: missing asked quality falls to the nearest at-or-above,

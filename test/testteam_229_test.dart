@@ -156,7 +156,7 @@ void main() {
         fakeAudio.players.values.any((x) => x.playing && (x.uri?.contains(part) ?? false));
 
     test('pehla source load fail -> dusra source baje, quality high hi rahe (139 par na gire)', () async {
-      fakeAudio.failLoad = (uri) => uri.contains('dead');
+      fakeAudio.failLoad = (uri) => uri.contains('dead') || uri.contains('proxy.example'); // 2.0.31: dead catalogue -> proxy -> catalogue fresh
       ByteAudioHandler.webFallbackUrl = (it, quality) async {
         askedQuality.add(quality);
         fallbackCalls++;
@@ -187,6 +187,7 @@ void main() {
         final d = hang.players.values.first;
         return (posMs: 0, paused: !d.playing, readyState: 4, src: d.uri ?? '');
       };
+      hang.failLoad = (uri) => uri.contains('proxy.example'); // alternation: hang catalogue -> proxy fail -> catalogue fresh
       ByteAudioHandler.webFallbackUrl = (it, quality) async {
         askedQuality.add(quality);
         fallbackCalls++;

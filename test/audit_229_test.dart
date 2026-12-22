@@ -177,6 +177,7 @@ void main() {
       return (posMs: 0, paused: !d.playing, readyState: 4, src: d.uri ?? '');
     };
     var calls = 0;
+    hang.failLoad = (uri) => uri.contains('proxy.example'); // 2.0.31 alternation ke baad catalogue fresh
     ByteAudioHandler.webPlayUrl = (id, quality) => Uri.parse('https://proxy.example/$id');
     ByteAudioHandler.webFallbackUrl = (it, quality) async {
       calls++;
