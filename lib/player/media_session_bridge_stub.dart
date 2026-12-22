@@ -15,6 +15,8 @@ class MediaSessionBridge {
   static ({int posMs, bool paused, int readyState, String src})? audioState() => null;
   static void setExpectedSrc(String? url) {}
   static void silenceAll() {}
+  static void retireAudioElement() {}
+  static bool get isAppleWeb => false;
   static void update({
     required String title,
     required String artist,

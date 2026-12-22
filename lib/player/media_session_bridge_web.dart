@@ -148,6 +148,31 @@ class MediaSessionBridge {
     } catch (_) {}
   }
 
+  /// Mark the wedged element retired: the next <audio> just_audio
+  /// creates reuses THIS element (iOS already unlocked it), so
+  /// lock-screen advance after recovery keeps working (2.0.30).
+  static void retireAudioElement() {
+    try {
+      _js?.callMethod<JSAny?>('retireAudioElement'.toJS);
+    } catch (_) {}
+  }
+
+  /// iPhone/iPad Safari (iPad reports desktop macOS): MP4 needed.
+  static bool get isAppleWeb {
+    try {
+      final nav = globalContext.getProperty<JSObject?>('navigator'.toJS);
+      final ua = nav?.getProperty<JSString?>('userAgent'.toJS)?.toDart ?? '';
+      final touch =
+          nav?.getProperty<JSNumber?>('maxTouchPoints'.toJS)?.toDartDouble ??
+              0;
+      return ua.contains('iPhone') ||
+          ua.contains('iPad') ||
+          (ua.contains('Macintosh') && touch > 1);
+    } catch (_) {
+      return false;
+    }
+  }
+
   static void update({
     required String title,
     required String artist,

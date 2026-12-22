@@ -206,8 +206,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// Builds a fresh deck (same wiring as the constructor's decks).
   late final AudioPlayer Function() _makePlayer;
 
+  final Map<AudioPlayer, List<StreamSubscription>> _deckSubs = {};
+
   void _wireDeck(AudioPlayer p) {
-    _subs.add(
+    final subs = _deckSubs[p] = [];
+    subs.add(
       p.playbackEventStream.listen((e) {
         // Raw platform position: just_audio's `position`/`playing`
         // interpolate from intent, so a silently dropped play() still
@@ -220,8 +223,8 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     );
     // just_audio 0.10 reports a stream that breaks mid-song here (not as a
     // stream error), so this is what catches a dropped connection.
-    _subs.add(p.errorStream.listen((e) => _onPlayerError(p, e)));
-    _subs.add(p.playerStateStream.listen((s) => _onPlayerState(p, s)));
+    subs.add(p.errorStream.listen((e) => _onPlayerError(p, e)));
+    subs.add(p.playerStateStream.listen((s) => _onPlayerState(p, s)));
   }
 
   /// A load that timed out leaves the player/element wedged: every
@@ -229,14 +232,42 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   /// never sounds (Apu 2.0.28: gaana 0:00 par atka). Abandon that
   /// deck and continue on a fresh one; the old deck's events are
   /// ignored by the p != _cur guards.
+  /// Web: mark the wedged element retired so the JS bridge hands the
+  /// SAME (iOS-unlocked) element to the fresh deck instead of a new,
+  /// never-unlocked one lock-screen play() gets refused on (2.0.30).
+  void Function() webRetireElement = () =>
+      MediaSessionBridge.retireAudioElement();
+
+  /// Fresh deck created (Audio Lab re-attaches its effects to it).
+  void Function(AudioPlayer fresh)? onFreshDeck;
+
   void _replaceCurDeck() {
     final old = _cur;
+    if (webLockMode) {
+      try {
+        webRetireElement();
+      } catch (_) {}
+    }
     final fresh = _makePlayer();
     _wireDeck(fresh);
     _cur = fresh;
     if (identical(_idle, old)) _idle = fresh;
     _deckFile.remove(old);
+    _deckEq.remove(old);
+    _cutNow.remove(old);
+    _eventPosMs.remove(old);
+    _eventAtMs.remove(old);
     _deckReady = false;
+    // Pitch/AudioLab settings live on the deck: carry pitch over now
+    // (speed/volume are re-applied by the load path), tell Audio Lab.
+    if (_pitch != 1) unawaited(fresh.setPitch(_pitch).catchError((_) {}));
+    try {
+      onFreshDeck?.call(fresh);
+    } catch (_) {}
+    // Listener leak: the abandoned deck's subscriptions die with it.
+    for (final sub in _deckSubs.remove(old) ?? const <StreamSubscription>[]) {
+      unawaited(sub.cancel().catchError((_) {}));
+    }
     unawaited(
       old
           .dispose()
@@ -1030,7 +1061,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   // iPhone Safari (web) needs MP4 just like the iOS app: no Opus there.
   // Excluding web handed the resolver an Opus-or-lowest choice on the
   // very phone Apu plays on (2.0.29, itag 139 at 0:00).
-  bool get _needsMp4 => defaultTargetPlatform == TargetPlatform.iOS;
+  /// iPad Safari reports a desktop (macOS) platform: ask the browser.
+  bool Function() appleWeb = () => MediaSessionBridge.isAppleWeb;
+  bool get _needsMp4 =>
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      (kIsWeb && appleWeb());
 
   /// Web build: the address a song's audio streams from (see lib/web/).
   static Uri Function(String videoId, AudioQuality q)? webPlayUrl;
@@ -1413,7 +1448,9 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     AudioPlayer p,
     AudioSource src, {
     Duration? initialPosition,
+    int? token,
   }) async {
+    final loadToken = token ?? _loadToken;
     // Manual race, not Future.timeout: a wedged platform load can
     // keep its future in a zone where timeout never fires (seen in
     // the hang test: 400ms deadline, 8s, nothing). A plain Timer
@@ -1437,7 +1474,11 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     try {
       await done.future;
     } on TimeoutException {
-      if (identical(p, _cur)) _replaceCurDeck();
+      // Token guard (2.0.30): gaana A hang, user B tap — A ka timer
+      // fire hone par B ka deck dispose nahi hoga. Sirf current load
+      // ka timeout hi deck badalta hai; stale load chup-chaap error
+      // deta hai aur caller token check par ruk jata hai.
+      if (loadToken == _loadToken && identical(p, _cur)) _replaceCurDeck();
       rethrow;
     } finally {
       timer.cancel();
@@ -2230,6 +2271,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     // which it refuses in the background — the song showed but never sounded.
     final sameDeck = webLockMode; // 2.0.22: web always the one element
     final token = ++_loadToken;
+    _loadStartedMs = DateTime.now().millisecondsSinceEpoch;
     _autoAdvanceLoad = autoAdvance;
     _prepTries = 0;
     _tailFor = null;
@@ -2363,7 +2405,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       final src = await _sourceFor(it);
       if (token != _loadToken) return; // user moved on meanwhile
       if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
-      await _loadTimed(_cur, src, initialPosition: startAt);
+      await _loadTimed(_cur, src, initialPosition: startAt, token: token);
       if (token != _loadToken) return;
       // Verify the element really switched streams. If currentSrc is
       // still the previous song, reload once; still wrong = load error
@@ -2375,7 +2417,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         // wrong = load error (fresh-link retry), old song silent.
         if (webLockMode) webSilenceAll();
         await _cur.pause();
-        await _loadTimed(_cur, src, initialPosition: startAt);
+        await _loadTimed(_cur, src, initialPosition: startAt, token: token);
         if (token != _loadToken) return;
         await _verifyWebSrcSwitched();
       }
@@ -2476,6 +2518,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     Object err = e;
     try {
       while (!it.isLocal &&
+          !_loadCapExceeded &&
           _attempts < (_autoAdvanceLoad ? 1 : _attemptCap)) {
         _attempts++;
         if (_attempts > 1) {
@@ -2512,7 +2555,7 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           if (src is UriAudioSource) _setExpectedWebSrc(src.uri.toString());
           if (webLockMode) webSilenceAll();
           await _cur.pause();
-          await _loadTimed(_cur, src, initialPosition: startAt);
+          await _loadTimed(_cur, src, initialPosition: startAt, token: token);
           await _verifyWebSrcSwitched();
           if (token != _loadToken) return;
           _deckToken = token;
@@ -2777,6 +2820,15 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   // A load that has not started in 10s on web is a dead link, not a
   // slow one: fail into recovery (next client) instead of spinning.
   Duration loadTimeout = const Duration(seconds: kIsWeb ? 10 : 25);
+
+  /// Total cap resolve+load+recovery for one tap: gaana 60s loading
+  /// par atka na rahe (2.0.30). Tests shorten.
+  Duration loadTotalCap = const Duration(seconds: 35);
+  int _loadStartedMs = 0;
+  bool get _loadCapExceeded =>
+      _loadStartedMs > 0 &&
+      DateTime.now().millisecondsSinceEpoch - _loadStartedMs >
+          loadTotalCap.inMilliseconds;
 
   /// How long the player may sit buffering mid-song before Byte fetches a fresh link.
   Duration stallTimeout = const Duration(seconds: 8);
@@ -3834,6 +3886,12 @@ class ByteAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     for (final s in _subs) {
       await s.cancel();
     }
+    for (final subs in _deckSubs.values) {
+      for (final s in subs) {
+        await s.cancel();
+      }
+    }
+    _deckSubs.clear();
     await _cur.dispose();
     if (!identical(_idle, _cur)) await _idle.dispose();
   }
