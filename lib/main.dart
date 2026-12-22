@@ -162,6 +162,16 @@ Future<void> main() async {
   } catch (_) {}
 
   final downloads = Downloads(resolver, library, settings, net);
+  // 2.0.28 stutter fix: while a streamed song plays, downloads run one
+  // at a time and every background fetch (downloads + Automix prefetch)
+  // is rate-capped; while the song is buffering the cap tightens so
+  // playback recovers first. Paused/local playback = full speed.
+  downloads.playbackStreaming = () => handler.streamingNow;
+  fetchToFileRateCap = () => !handler.streamingNow
+      ? 0
+      : handler.bufferingNow
+          ? 48 * 1024
+          : 128 * 1024;
   final stats = ListeningStats();
   await stats.open();
   // Byte 1.0 users: "member since" = their first played song.
@@ -273,6 +283,8 @@ Future<void> main() async {
   // Downloaded playlists pick up new songs (after a sync or an edit).
   library.addListener(downloads.refreshPlaylists);
   downloads.refreshPlaylists();
+  // 2.0.28: pending downloads survive backgrounding/app close and resume.
+  downloads.start();
   if (settings.highPerformance) unawaited(applyRefreshRate(true));
   // Byte's own lock-screen player: armed while music plays (Settings → Playback).
   if (defaultTargetPlatform == TargetPlatform.android) LockScreenBridge(settings: settings, playback: handler.playbackState).start();
