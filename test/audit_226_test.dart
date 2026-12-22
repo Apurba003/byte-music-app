@@ -138,11 +138,16 @@ void main() {
     await until(() => sounding('/vidAAAAAAA1/'), 'first sounds');
     // Element pal-bhar paused report kare (buffering/system) phir bhi
     // intent playing hai: state 'playing' hi rahe, flip na ho.
-    var pos = 56000;
+    // Position from real elapsed time, not per-call increments: on a
+    // slow CI runner the calls arrive late and a per-call position
+    // drifts seconds behind real time, defeating the push dedupe
+    // (flaky mediaPushCount, Windows shard 2026-12-22).
+    final t0 = DateTime.now();
+    int pos() => 56000 + DateTime.now().difference(t0).inMilliseconds;
     final deckUri = fakeAudio.players.values.firstWhere((x) => x.playing).uri!;
     p.webAudioState = () => (
-          posMs: pos += 250,
-          paused: (pos ~/ 1000).isEven,
+          posMs: pos(),
+          paused: (pos() ~/ 1000).isEven,
           readyState: 4,
           src: deckUri,
         );
