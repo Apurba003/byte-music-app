@@ -20,6 +20,14 @@ class Settings extends ChangeNotifier {
       }
       await _b?.put('qBest13', true);
     }
+    // 2.0.28 (Apu): sab gaane sabse high quality — lift every quality
+    // choice to Best once (a later hand pick in Settings still sticks).
+    if (_b?.get('qBest228') != true) {
+      for (final k in const ['qWifi', 'qMobile', 'qDownload']) {
+        await _b?.put(k, AudioQuality.high.index);
+      }
+      await _b?.put('qBest228', true);
+    }
     // 1.4.4 (Apurba): lyrics in another script open Romanized by default.
     // 1.4.3's automatic dual look was never his pick, so any look saved
     // without the "picked by hand" mark is dropped once; a hand pick stays.
