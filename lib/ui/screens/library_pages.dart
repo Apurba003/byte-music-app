@@ -440,7 +440,13 @@ class LikedScreen extends StatelessWidget {
                       const SizedBox(height: 6),
                       LinearProgressIndicator(
                         minHeight: 3,
-                        value: downloadable.isEmpty ? null : downloaded / downloadable.length,
+                        // Done songs + the running songs' partial progress,
+                        // so the bar moves while a batch downloads.
+                        value: downloadable.isEmpty
+                            ? null
+                            : ((downloaded + tasks.where((t) => t.state == DlState.running).fold(0.0, (a, t) => a + t.progress)) /
+                                    downloadable.length)
+                                .clamp(0.0, 1.0),
                         color: p.accent,
                         backgroundColor: p.separator,
                       ),
