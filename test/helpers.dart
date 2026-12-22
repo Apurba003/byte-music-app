@@ -114,6 +114,11 @@ FutureOr<NetResponse?> catalogue(NetRequest r, String body) {
     final id = (jsonDecode(body) as Map)['videoId'] as String;
     return jsonRes(fakePlayer(id));
   }
+  // Stream probe (2.0.29 small-file tail probe): fake media serves
+  // every range, warna probe 404 ko dead link samajh ke gaana rok deta.
+  if (u.contains('media.example')) {
+    return NetResponse(206, const {}, Uint8List(2048));
+  }
   if (u.contains('/search')) {
     final b = jsonDecode(body) as Map;
     final p = b['params'] as String?;
