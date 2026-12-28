@@ -62,7 +62,7 @@ class _Slider extends StatelessWidget {
   final ValueChanged<double> onChanged;
   final int? divisions;
   final bool enabled;
-  const _Slider(this.label, this.value, this.min, this.max, this.show, this.onChanged, {this.divisions, this.enabled = true});
+  const _Slider(this.label, this.value, this.min, this.max, this.show, this.onChanged, {super.key, this.divisions, this.enabled = true});
   @override
   Widget build(BuildContext context) {
     final p = BytePalette.of(context);
@@ -146,6 +146,8 @@ class AudioLabScreen extends StatelessWidget {
         final caps = _caps;
         final fx = [
           if (lab.reverbOn && caps.reverb) 'Reverb',
+          if (lab.bassDb > 0 && caps.eq) 'Bass Booster',
+          if (lab.soundBoostDb > 0 && caps.loudness) 'Sound Booster',
           if (lab.loudOn && caps.loudness) 'Loudness',
           if (st.normalizeVolume) 'Even out',
           if (lab.crossfeedOn && caps.crossfeed) 'Crossfeed',
@@ -553,6 +555,44 @@ class LabEffectsScreen extends StatelessWidget {
             _Slider('Pre-delay', lab.rv('preDelay'), 0, 100, (v) => '${v.round()} ms', (v) => lab.setRv('preDelay', v.roundToDouble()), enabled: caps.reverb && lab.reverbOn),
           ],
         ),
+        // Dono booster alag-alag, dono default 0 (normal sound saaf):
+        // Bass Booster sirf neeche wali awaaz, Sound Booster sirf tez.
+        // Platform na kar sake to slider grey + sach note, dummy nahi.
+        const GroupLabel('Boosters'),
+        GroupCard(
+          children: [
+            _Slider(
+              'Bass Booster',
+              caps.eq ? lab.bassDb : 0,
+              0,
+              6,
+              _db,
+              (v) => lab.bassDb = (v * 2).roundToDouble() / 2,
+              key: const ValueKey('fx-bass-booster'),
+              enabled: caps.eq,
+            ),
+            if (!caps.eq)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: Text('Bass Booster: ${caps.note.toLowerCase()}', style: BT.sub.copyWith(color: BytePalette.of(context).secondary, fontSize: 13)),
+              ),
+            _Slider(
+              'Sound Booster',
+              caps.loudness ? lab.soundBoostDb : 0,
+              0,
+              12,
+              _db,
+              (v) => lab.soundBoostDb = (v * 2).roundToDouble() / 2,
+              key: const ValueKey('fx-sound-booster'),
+              enabled: caps.loudness,
+            ),
+            if (!caps.loudness)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: Text('Sound Booster: ${caps.note.toLowerCase()}', style: BT.sub.copyWith(color: BytePalette.of(context).secondary, fontSize: 13)),
+              ),
+          ],
+        ),
         const GroupLabel('Loudness'),
         GroupCard(
           children: [
@@ -563,8 +603,6 @@ class LabEffectsScreen extends StatelessWidget {
               LoudMode.night => 'Night mode',
               LoudMode.max => 'Max',
             }, lab.loudOn && caps.loudness ? (m) => lab.loudMode = m : null),
-            _Slider('Boost', lab.loudBoost, 0, 12, _db, (v) => lab.loudBoost = (v * 2).roundToDouble() / 2, enabled: caps.loudness && lab.loudOn),
-            _Slider('Bass', lab.bassDb, 0, 6, _db, caps.eq ? (v) => lab.bassDb = (v * 2).roundToDouble() / 2 : (v) {}, enabled: caps.eq),
             _Slider('Compression', lab.loudComp, 0, 1, _pct, (v) => lab.loudComp = v, enabled: caps.loudness && lab.loudOn),
           ],
         ),

@@ -384,10 +384,18 @@ class AudioLab extends ChangeNotifier {
   double get loudComp => _g('ldComp', loudModes[loudMode]!.comp);
   set loudComp(double v) => _s('ldComp', v.clamp(0.0, 1.0));
 
-  // ── Bass (alag slider, default 0 = normal saaf sound) ──
+  // ── Bass Booster (alag slider, default 0 = normal saaf sound) ──
   double get bassDb => _g('bassDb', 0.0);
   set bassDb(double v) => _s('bassDb', v.clamp(0.0, 6.0));
   static double bassTaper(double f) => 1 / (1 + (f / 120) * (f / 120));
+
+  // ── Sound Booster (alag slider, default 0 = normal saaf sound) ──
+  // Sirf awaaz tez karta hai (input gain), bass ko nahi chhedta aur
+  // Loudness switch/compression se alag hai: dono booster independent
+  // hain, dono 0 par normal sound bilkul saaf rehta hai. Limiter guard
+  // nativeConfig mein hai (total gain cap + limiterOn).
+  double get soundBoostDb => _g('soundBoostDb', 0.0);
+  set soundBoostDb(double v) => _s('soundBoostDb', v.clamp(0.0, 12.0));
 
   // ── Crossfeed ("spatial" for headphones) ──
   bool get crossfeedOn => _g('xfOn', false);
@@ -453,11 +461,15 @@ class AudioLab extends ChangeNotifier {
       'cutoffs': b.cutoffs,
       'gains': [for (var i = 0; i < b.gains.length; i++) (eqOn ? b.gains[i] : 0) + bassDb * bassTaper(i == 0 ? 30 : b.cutoffs[i - 1])],
       'bassDb': bassDb,
-      'inputGain': math.min(effectivePreamp + (ld ? loudBoost : 0), 8.0 - bassDb),
+      'soundBoostDb': soundBoostDb,
+      // Limiter guard: bass + sound boost + loudness milakar bhi total
+      // input gain cap ke andar, aur koi bhi boost on ho to limiter on,
+      // taaki awaaz fate (clip) nahi.
+      'inputGain': math.min(effectivePreamp + (ld ? loudBoost : 0) + soundBoostDb, 8.0 - bassDb),
       'mbcOn': ld,
       'ratio': 1 + loudComp * 5,
       'threshold': -6 - loudComp * 24,
-      'limiterOn': eqOn || ld || bassDb > 0,
+      'limiterOn': eqOn || ld || bassDb > 0 || soundBoostDb > 0,
       'rvOn': reverbOn,
       'rvMix': rv('mix'),
       'rvSize': rv('size'),

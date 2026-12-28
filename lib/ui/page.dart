@@ -144,10 +144,27 @@ class _SubPageState extends State<SubPage> {
     super.initState();
     if (widget.rememberScroll) collapsed = (_remembered[widget.title] ?? 0) > (widget.largeTitle ? 44 : 320);
     scroll.addListener(() {
-      if (widget.rememberScroll && scroll.hasClients) _remembered[widget.title] = scroll.offset;
+      if (widget.rememberScroll && scroll.hasClients) {
+        // Bounce overscroll / resize ke baad offset content se aage ja sakta
+        // hai; wahi yaad raha to page dobara khulte hi blank safed dikhta tha
+        // (Settings, 2.0.34). Hamesha content ke andar ka offset yaad rakho.
+        final pos = scroll.position;
+        _remembered[widget.title] = scroll.offset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      }
       final c = scroll.hasClients && scroll.offset > (widget.largeTitle ? 44 : 320);
       if (c != collapsed) setState(() => collapsed = c);
     });
+    if (widget.rememberScroll) {
+      // Yaad kiya offset ab ke content se aage hai (window badi ho gayi,
+      // rows kam ho gaye): pehle frame ke baad content ke andar le aao,
+      // warna Settings blank safed page khulta tha.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !scroll.hasClients) return;
+        final pos = scroll.position;
+        final clamped = scroll.offset.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+        if (clamped != scroll.offset) scroll.jumpTo(clamped);
+      });
+    }
   }
 
   @override
@@ -318,7 +335,15 @@ class TileHeader extends StatelessWidget {
           const SizedBox(height: 18),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(children: [for (var i = 0; i < buttons.length; i++) ...[if (i > 0) const SizedBox(width: 12), Expanded(child: buttons[i])]]),
+            // Pehle do button (Play/Shuffle) ek row mein; teesra (Liked ka
+            // Download all) neeche poori width mein, taaki chhote phone par
+            // sikud ke kat na jaye aur saaf dikhe.
+            child: Column(
+              children: [
+                Row(children: [for (var i = 0; i < buttons.length && i < 2; i++) ...[if (i > 0) const SizedBox(width: 12), Expanded(child: buttons[i])]]),
+                for (var i = 2; i < buttons.length; i++) ...[const SizedBox(height: 12), SizedBox(width: double.infinity, child: buttons[i])],
+              ],
+            ),
           ),
         ],
         const SizedBox(height: 14),

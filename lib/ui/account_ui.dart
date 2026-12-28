@@ -93,17 +93,20 @@ class _Switcher extends StatelessWidget {
     final acc = Services.i.account;
     void go(Widget page) {
       final nav = Navigator.of(context);
-      nav.pop();
-      // Dialog band hone ke baad push karo, warna page dialog ke peeche
-      // khul ke show nahi hota tha.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final push = pushInCurrentTab;
-        if (push != null) {
-          push(page);
-        } else {
+      final push = pushInCurrentTab;
+      if (push != null) {
+        // Page pehle current tab mein push karo, phir dialog band karo:
+        // dialog fade hote hi page saamne hota hai. Pop ke baad post-frame
+        // push par bharosa karne se kabhi-kabhi blank safed page reh jata
+        // tha (Settings tap, 2.0.34).
+        push(page);
+        nav.pop();
+      } else {
+        nav.pop();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
           nav.push(MaterialPageRoute(builder: (_) => page));
-        }
-      });
+        });
+      }
     }
 
     return Align(

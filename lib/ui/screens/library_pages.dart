@@ -415,8 +415,17 @@ class LikedScreen extends StatelessWidget {
                         if (s.downloads.supported)
                           PillButton(
                             key: const ValueKey('liked-download-all'),
-                            icon: Icons.download_rounded,
-                            label: 'Download all',
+                            icon: remaining <= 0 && downloadable.isNotEmpty ? Icons.download_done_rounded : Icons.download_rounded,
+                            // Button par hi progress/retry dikhe: ek tap saare
+                            // liked background queue mein, downloaded skip,
+                            // failed dobara tap se retry (enqueue reuse).
+                            label: active > 0
+                                ? 'Downloading… $downloaded of ${downloadable.length}'
+                                : failed > 0
+                                ? 'Download all · $failed failed — tap to retry'
+                                : remaining <= 0 && downloadable.isNotEmpty
+                                ? 'All downloaded'
+                                : 'Download all',
                             onTap: downloadAll,
                           ),
                       ],
