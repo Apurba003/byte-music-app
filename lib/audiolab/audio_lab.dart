@@ -384,6 +384,11 @@ class AudioLab extends ChangeNotifier {
   double get loudComp => _g('ldComp', loudModes[loudMode]!.comp);
   set loudComp(double v) => _s('ldComp', v.clamp(0.0, 1.0));
 
+  // ── Bass (alag slider, default 0 = normal saaf sound) ──
+  double get bassDb => _g('bassDb', 0.0);
+  set bassDb(double v) => _s('bassDb', v.clamp(0.0, 6.0));
+  static double bassTaper(double f) => 1 / (1 + (f / 120) * (f / 120));
+
   // ── Crossfeed ("spatial" for headphones) ──
   bool get crossfeedOn => _g('xfOn', false);
   set crossfeedOn(bool v) => _s('xfOn', v);
@@ -446,12 +451,13 @@ class AudioLab extends ChangeNotifier {
     return {
       'eqOn': eqOn,
       'cutoffs': b.cutoffs,
-      'gains': eqOn ? b.gains : List<double>.filled(b.gains.length, 0),
-      'inputGain': effectivePreamp + (ld ? loudBoost : 0),
+      'gains': [for (var i = 0; i < b.gains.length; i++) (eqOn ? b.gains[i] : 0) + bassDb * bassTaper(i == 0 ? 30 : b.cutoffs[i - 1])],
+      'bassDb': bassDb,
+      'inputGain': math.min(effectivePreamp + (ld ? loudBoost : 0), 8.0 - bassDb),
       'mbcOn': ld,
       'ratio': 1 + loudComp * 5,
       'threshold': -6 - loudComp * 24,
-      'limiterOn': eqOn || ld,
+      'limiterOn': eqOn || ld || bassDb > 0,
       'rvOn': reverbOn,
       'rvMix': rv('mix'),
       'rvSize': rv('size'),

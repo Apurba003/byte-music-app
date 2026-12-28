@@ -1,4 +1,7 @@
-import 'dart:ui';
+import 'dart:convert';
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter/material.dart';
 
@@ -21,7 +24,7 @@ class AccountAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = BytePalette.of(context);
     final a = account;
-    final photo = a?.photo;
+    final photo = Services.i.settings.profilePhoto ?? a?.photo;
     return Container(
       width: size,
       height: size,
@@ -48,7 +51,7 @@ class ProfileButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Services.i.account,
+      listenable: Listenable.merge([Services.i.account, Services.i.settings]),
       builder: (context, _) => Tooltip(
         message: 'Account',
         child: Pressable(
@@ -71,7 +74,7 @@ Future<void> showAccountSwitcher(BuildContext context) {
     transitionBuilder: (ctx, a, _, child) {
       final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
       return BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 6 * a.value, sigmaY: 6 * a.value),
+        filter: ui.ImageFilter.blur(sigmaX: 6 * a.value, sigmaY: 6 * a.value),
         child: FadeTransition(
           opacity: c,
           child: ScaleTransition(scale: Tween(begin: 0.94, end: 1.0).animate(c), alignment: Alignment.topRight, child: child),
@@ -89,14 +92,18 @@ class _Switcher extends StatelessWidget {
     final top = MediaQuery.paddingOf(context).top;
     final acc = Services.i.account;
     void go(Widget page) {
-      Navigator.of(context).pop();
-      // Open inside the current tab so the bars stay, like any other page.
-      final push = pushInCurrentTab;
-      if (push != null) {
-        push(page);
-      } else {
-        Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
-      }
+      final nav = Navigator.of(context);
+      nav.pop();
+      // Dialog band hone ke baad push karo, warna page dialog ke peeche
+      // khul ke show nahi hota tha.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final push = pushInCurrentTab;
+        if (push != null) {
+          push(page);
+        } else {
+          nav.push(MaterialPageRoute(builder: (_) => page));
+        }
+      });
     }
 
     return Align(
@@ -104,17 +111,17 @@ class _Switcher extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.fromLTRB(14, top + 6, 14, 0),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
+          constraints: BoxConstraints(maxWidth: 440, maxHeight: MediaQuery.sizeOf(context).height * 0.85),
           child: Material(
             type: MaterialType.transparency,
             child: GlassBox(
               radius: BorderRadius.circular(28),
               tint: Theme.of(context).brightness == Brightness.dark ? const Color(0xE62A2A2D) : const Color(0xE6FBFBFC),
               child: ListenableBuilder(
-                listenable: Listenable.merge([acc, Services.i.cloud, Services.i.sync]),
+                listenable: Listenable.merge([acc, Services.i.cloud, Services.i.sync, Services.i.settings]),
                 builder: (context, _) => Padding(
                   padding: const EdgeInsets.fromLTRB(0, 18, 0, 8),
-                  child: Column(
+                  child: SingleChildScrollView(child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -202,10 +209,17 @@ class _Switcher extends StatelessWidget {
                           onTap: () => go(const SyncScreen(startWith: SyncStart.login)),
                         ),
                       ],
+                      _row(
+                        context,
+                        key: const ValueKey('acct-profile-photo'),
+                        icon: Icons.photo_camera_outlined,
+                        title: 'Profile photo',
+                        sub: Services.i.settings.profilePhoto == null ? 'Gallery se photo lagao' : 'Photo lagi hai · badlo ya hatao',
+                        onTap: () => _profilePhotoSheet(context),
+                      ),
                       _row(context, icon: Icons.settings_outlined, title: 'Settings', onTap: () => go(const SettingsScreen())),
                     ],
-                  ),
-                ),
+                  ))),
               ),
             ),
           ),
@@ -254,4 +268,33 @@ class _Switcher extends StatelessWidget {
       ),
     );
   }
+}
+
+
+Future<void> _profilePhotoSheet(BuildContext context) async {
+  final has = Services.i.settings.profilePhoto != null;
+  final choice = await showModalBottomSheet<String>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.photo_library_outlined), title: Text(has ? 'Change photo' : 'Choose photo'), onTap: () => Navigator.pop(ctx, 'pick')),
+        if (has) ListTile(leading: const Icon(Icons.delete_outline_rounded), title: const Text('Remove photo'), onTap: () => Navigator.pop(ctx, 'remove')),
+      ]),
+    ),
+  );
+  if (choice == 'remove') {
+    Services.i.settings.profilePhoto = null;
+    return;
+  }
+  if (choice != 'pick') return;
+  final r = await FilePicker.pickFiles(type: FileType.image);
+  if (r.isEmpty) return;
+  final bytes = await r.first.readAsBytes();
+  try {
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 320);
+    final frame = await codec.getNextFrame();
+    final png = await frame.image.toByteData(format: ui.ImageByteFormat.png);
+    if (png == null) return;
+    Services.i.settings.profilePhoto = 'data:image/png;base64,${base64Encode(png.buffer.asUint8List())}';
+  } catch (_) {}
 }

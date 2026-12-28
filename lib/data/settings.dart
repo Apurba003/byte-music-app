@@ -47,6 +47,10 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Profile photo (data URI, chhota resized) — settings sync se dusre device par bhi.
+  String? get profilePhoto { final v=_get('profilePhoto',''); return v.isEmpty?null:v; }
+  set profilePhoto(String? v) => _set('profilePhoto', v ?? '');
+
   ThemeMode get themeMode => ThemeMode.values[_get('theme', ThemeMode.light.index)];
   set themeMode(ThemeMode m) => _set('theme', m.index);
 

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -20,6 +21,9 @@ ImageProvider Function(String url) networkImage = (u) => CoverCache.dir != null 
 
 ImageProvider? imageProviderFor(String? url) {
   if (url == null || url.isEmpty) return null;
+  if (url.startsWith('data:')) {
+    try { return MemoryImage(base64Decode(url.substring(url.indexOf(',') + 1))); } catch (_) { return null; }
+  }
   if (url.startsWith('file:')) return FileImage(File(Uri.parse(url).toFilePath()));
   if (url.startsWith('/')) return FileImage(File(url));
   return networkImage(url);
